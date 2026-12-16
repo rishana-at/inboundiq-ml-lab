@@ -2,7 +2,7 @@
 
 InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. We'll use fictional purchase orders (POs) to learn how models predict whether an order will arrive late, how many days late it will be, how many cases will arrive, and how long the shipment will take.
 
-**Phase 1 checks the workspace. Phase 2 generates a fictional dataset for inspection.** Neither phase trains models or produces scores.
+**Phase 1 checks the workspace. Phase 2 generates a fictional dataset. Phase 3 explores it and prepares inputs.** None of these phases trains models or produces evaluation scores.
 
 ## Phase 1: Set up on Windows
 
@@ -34,7 +34,7 @@ If policy still blocks activation, use the virtual environment's Python directly
 
 A successful check prints Python 3.12, each installed library's version, `OK` beside each required folder, and `Phase 1 check passed.` A missing library or folder is reported by name.
 
-The optional automated checks exercise the environment check and the generator without writing a dataset to disk:
+The optional automated checks exercise the environment check, generator and preprocessing without writing project datasets:
 
 ```powershell
 python -m unittest discover -s tests
@@ -65,7 +65,7 @@ python -c "import pandas as pd; df = pd.read_csv('data/raw/synthetic_purchase_or
 
 `src/data_generation/generate_data.py` uses NumPy to draw repeatable values and Pandas to put them into a table and write the CSV. Each row represents one PO and its one tracked shipment; the orders were created in 2022–2024. The generator gives 24 fictional suppliers different starting profiles instead of making every order independent. For example, a supplier can usually dispatch on time but often ship fewer cases than ordered. Longer routes and transport mode affect transit time; carriers and year-end congestion add delays. A few rare major disruptions produce unusually long trips. Blanks in confirmed cases and carrier delay history imitate gaps in source data; a blank confirmed quantity is not a zero.
 
-For example, a retailer might order 500 cases, the supplier confirms 480, ships 400 in a partial shipment and the warehouse receives only 390. Only 390 is the target for received cases; these four quantities are not interchangeable. This dataset is the input to the later exploration phase, where you'll examine patterns and decide how to handle missing or unusual values.
+For example, a retailer might order 500 cases, the supplier confirms 480, ships 400 in a partial shipment and the warehouse receives only 390. Only 390 is the target for received cases; these four quantities are not interchangeable. Phase 3 uses this dataset to examine patterns and decide how to handle missing or unusual values.
 
 `tests/test_generate_data.py` uses Python's built-in `unittest` to check the generator without training anything. It checks examples of business rules, such as a shipment never arriving before dispatch, and confirms that using the same random seed gives the same table. These checks help catch bad data before you explore or model it.
 
@@ -84,13 +84,52 @@ Each stage can also use information from earlier stages. The latest value in a C
 
 Using a receiving outcome to predict another outcome on the same order would give the model information from the future. This is **data leakage**: for example, a model using the actual arrival date to predict whether a PO is late would already have the answer. At PO creation use only the creation-stage fields; add confirmed cases after confirmation and shipment fields only at dispatch. In a real dataset, calculate any supplier/carrier historical features from orders or shipments completed before the cutoff. An ETA can later be made by adding *predicted* transit days to the dispatch date (e.g., 5 predicted days after May 10 gives May 15).
 
+## Phase 3: Explore, clean and build features
+
+From the project root in PowerShell, with the Phase 1 environment activated:
+
+```powershell
+python -m src.data_generation.generate_data
+python -m src.preprocessing.clean_data
+python -m src.preprocessing.feature_engineering
+python -m jupyter nbconvert --to notebook --execute --inplace notebooks/01_data_exploration.ipynb notebooks/02_feature_engineering.ipynb
+python -m unittest discover -s tests
+```
+
+Open the notebooks in your editor or start Jupyter from the same terminal:
+
+```powershell
+python -m jupyter lab
+```
+
+| File | What to look for |
+| --- | --- |
+| `notebooks/01_data_exploration.ipynb` | Pandas inspects the column types, blanks, repeats and distributions. Matplotlib and Seaborn plot supplier volume, delay, fill rate, transport mode and numeric correlations. Figures are written to `reports/`. |
+| `src/preprocessing/clean_data.py` | Pandas validates the raw data and writes `data/processed/cleaned_purchase_orders.csv`. If 100 cases were ordered and the supplier usually fills 92%, a blank confirmation is estimated as 92, not zero. Carrier blanks get the mode median, with the overall median as a fallback. Flags retain where estimates were used. |
+| `src/preprocessing/feature_engineering.py` | Pandas turns dates, quantities and route information into inputs, such as the confirmed share of the order. The module writes `data/processed/engineered_purchase_orders.csv` and defines the inputs and target for each task. Use those lists rather than passing every column in the CSV. |
+| `notebooks/02_feature_engineering.ipynb` | Walks through the cleaning, feature lists and time split. It demonstrates scikit-learn transformers and shows how to format CatBoost inputs without fitting a prediction model. |
+| `tests/test_preprocessing.py` | Uses `unittest` to check imputation, duplicate rejection, outlier retention, stage boundaries, preprocessing and the time split. |
+
+The cleaner flags unusually high values above the 99th percentile and values outside the IQR fences (1.5 times the spread of the middle half, below or above it). It keeps those orders: a disruption can be rare and still be exactly what the eventual model needs to learn. The flags are for inspection, not predictive inputs.
+
+| Prediction | What it may use | Target |
+| --- | --- | --- |
+| Delay classification | Order and supplier information at PO creation | `is_delayed` |
+| Delay days | Order and supplier information at PO creation | `delay_days` (zero includes on-time and early orders) |
+| Received cases | PO creation inputs plus confirmation information | `actual_received_cases` |
+| Transit duration | Earlier inputs plus shipment information at dispatch | `actual_transit_duration_days` |
+
+The engineered table puts the carrier gaps back: the median in the cleaned table uses all rows and is only for inspection. For modeling, split by date first, then fit the scikit-learn transformer on the older rows and apply it to the newer rows. Both transformers fill missing numbers using the training median and create indicator columns for categories. Linear models also get scaled numbers; trees can use the original units. CatBoost can keep the categories as strings and accept missing numbers.
+
+**Before approving Phase 4**, check the delay tail and missing values in notebook 01, confirm that neither output drops orders, and use notebook 02 to check which inputs each task is allowed to see and that all test dates come after the training dates. The generated CSVs and `reports/` figures are local outputs, not tracked by Git. No models have been trained yet.
+
 ## Where things live
 
 | Folder | Role |
 | --- | --- |
 | `data/raw/` | Original synthetic purchase-order data from the generator. |
 | `data/processed/` | Cleaned data and prepared inputs for models. |
-| `notebooks/` | Jupyter notebooks for data exploration, feature engineering and model experiments. They contain only phase notes for now. |
+| `notebooks/` | Jupyter notebooks for exploration and feature engineering; the model notebook is still a placeholder. |
 | `src/data_generation/` | Produces fictional orders and shipments. |
 | `src/preprocessing/` | Cleans data and builds features (the inputs a model sees). |
 | `src/models/` | Keeps training code separate for each prediction problem. |
@@ -100,7 +139,7 @@ Using a receiving outcome to predict another outcome on the same order would giv
 | `artifacts/models/` | Stores trained models so they can be loaded without retraining. |
 | `artifacts/evaluation_results/` | Stores calculated metrics and model comparison tables. |
 | `reports/` | Holds written findings and figures. |
-| `tests/` | Checks the environment checker and synthetic-data generator. |
+| `tests/` | Checks the environment checker, synthetic-data generator and preprocessing. |
 
 The Python files in the future-phase folders are placeholders. Empty output folders contain a `.gitkeep` file so Git includes the folder without including generated results.
 
@@ -134,10 +173,10 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 | Phase | Status | What you'll learn |
 | --- | --- | --- |
 | 1. Project setup and requirements | Complete | Create an isolated environment and verify the tools. |
-| 2. Synthetic data | Complete; ready for your review | Generate 50,000 purchase orders and inspect the dataset before preprocessing. |
-| 3. Exploration and preprocessing | Not started | Explore missing values and outliers; prepare only inputs available at the time of prediction. |
+| 2. Synthetic data | Complete | Generate 50,000 purchase orders and inspect the dataset before preprocessing. |
+| 3. Exploration and preprocessing | Complete; ready for your review | Explore missing values and outliers; prepare only inputs available at the time of prediction. |
 | 4. First ML model | Not started | Train and evaluate a baseline for predicting late orders. Review the results before adding more models. |
 | 5. Remaining model experiments | Not started | Add and evaluate models one at a time for the four prediction problems. |
 | 6. Compare, visualize and save | Not started | Compare measured results, explain the charts and save trained models. |
 
-Stop after Phase 2 and review the dataset before approving exploration and preprocessing.
+Stop after Phase 3 and review the prepared data before approving the first model.
