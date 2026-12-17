@@ -2,7 +2,7 @@
 
 InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. The original lab prepares fictional purchase orders (POs) for four prediction tasks: late or on time, days late, cases received, and transit duration. The revised goal adds a central forecast: **how many cases will arrive at each distribution centre (DC), on each day, for each product category, based on information known at the time of the forecast**.
 
-**Status: revised Phase 4 — the rule-based baseline and its accuracy are ready for review.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings. No models have been trained.
+**Status: revised Phase 5 — the chronological feature datasets are ready for review.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings. No models have been trained.
 
 ## What the revised lab will represent
 
@@ -70,11 +70,10 @@ If activation is blocked, use `.\.venv\Scripts\python.exe -m src.data_generation
 | `src/data_generation/generate_data.py` | Uses NumPy and Pandas to generate linked plans, orders, bookings and receipts. Receipt history then supplies actual prior-year totals, supplier performance and WMS stock snapshots. |
 | `src/utils/config.py` | Shares the output folder, seed and approximate PO header count. The transaction count spans several tables, not 50,000 rows in every file. |
 | `tests/test_generate_data.py` | Checks identifiers, links, balances, event order, derived outputs and repeatability. This is a smoke test, not the full Phase 3 data-quality report. |
-| `tests/legacy_purchase_orders.json` | Small, fixed flat-format examples for the existing preprocessing tests while those modules await their Phase 5 update. |
 
 The synthetic fiscal calendar uses ISO weeks with 4-4-5 period grouping. An observed receipt date is kept separately from physical arrival and posting time. A truck can arrive before its dock slot, but a booked shipment is not received into stock before that slot. The generator adds no actual receipts on or after January 1, 2025, although planned arrivals, due dates and appointments can extend into the future. WMS stock is a receipt-only teaching snapshot for selected stocked SKUs; it does not simulate reservations or outbound movements and is not a forecast input.
 
-**Scope:** The generator writes source data only; Phase 4 writes six separate outputs. The original flat generator was replaced; it no longer writes `synthetic_purchase_orders.csv`. The original cleaner, feature module and notebooks still expect that flat schema and will not read the linked tables. Keep any previously generated flat CSV only for historical reference; use the new CSVs to review Phase 2.
+**Scope:** The generator writes source data only. Phase 4 writes forecasts, and Phase 5 builds model inputs from the linked tables. The old flat CSV is no longer an input.
 
 ## Revised Phase 3: Validate the linked data
 
@@ -132,6 +131,31 @@ The CLI reports **dock-stage** results separately at 1 and 7 days so the same ou
 
 The corrected seeded run has **143 nonzero receipt outcomes out of 900** per horizon, **19 capacity breaches**, and **19 suggestions**. Both horizons still miss by more cases in absolute terms than the total volume received. The DC × date × category grid is sparse, planned cases may never turn into POs, and even an accurate arrival estimate can be a day off for a posted GRN. The [forecast diagnosis](docs/revised_data_architecture.md#phase-4-forecast-diagnosis) shows the comparison on unchanged source data as well.
 
+## Revised Phase 5: Prepare features and targets without training
+
+After generating the source data and running the Phase 4 baseline, run these from the project root in PowerShell:
+
+```powershell
+python -m src.preprocessing.feature_engineering
+python -m src.validation.validate_data --features-dir
+Import-Csv .\data\processed\ml_dc_inbound.csv | Select-Object -First 5
+python -m unittest discover -s tests
+```
+
+A **feature** is something the planner could know when predicting. A **target** is the outcome learned later. For example, an order's due date can help predict lateness, but its actual arrival cannot. The optional `python -m src.preprocessing.clean_data` command checks types, keys, and links; it does not fill in missing history or learn across splits.
+
+| CSV in `data/processed/` | What one row predicts | When and why |
+| --- | --- | --- |
+| `ml_delay_classification.csv` | Whether a PO line's first physical arrival was after the original due date | At PO creation, to flag a line for follow-up |
+| `ml_delay_regression.csv` | How many days late a completed line was (zero if early/on time) | At PO creation, to estimate extra lead time |
+| `ml_quantity_prediction.csv` | Total posted cases for a completed PO line | At the first visible acknowledgement; helps estimate stock |
+| `ml_eta_prediction.csv` | Days from dispatch to physical arrival for one ASN shipment portion | When the dispatch notice is visible, to plan staffing and slots |
+| `ml_dc_inbound.csv` | Posted case volume for one DC × target date × category × snapshot | At the snapshot cutoff, to plan receiving capacity |
+
+PO features include ordered cases, planned lead time, due weekday, item/facility/planner/supplier identifiers, and the latest supplier scorecard **strictly before** prediction. Quantity adds acknowledgement quantities and confirmed ship timing; transit adds the shipment quantity, route distance, carrier and ETA. DC features include the snapshot case buckets and confidence, baseline volume, calendar and holiday fields, fiscal prior-year volume and dock-visible capacity. See the [feature and split contract](docs/revised_data_architecture.md#phase-5-feature-and-split-contract) for exact distinctions and label coverage.
+
+Each CSV carries a `split` column: **train** first, then **validation**, then **test**. Rows from the same PO or DC target date stay together, and boundary groups are dropped if a prediction or label is not ready before the next period starts. Audit timestamps, split labels and outcome columns are not model features; use the code's `TASKS` feature lists rather than passing every CSV column to a model. Later phases must fit encoders and imputers on training rows only.
+
 ## Where things live
 
 | Folder | Role |
@@ -141,7 +165,7 @@ The corrected seeded run has **143 nonzero receipt outcomes out of 900** per hor
 | `notebooks/` | Jupyter notebooks for exploration and feature engineering; the model notebook is still a placeholder. |
 | `src/data_generation/` | Produces fictional orders and shipments. |
 | `src/forecasting/` | Allocates visible cases, creates snapshots, checks capacity and scores the baseline. |
-| `src/preprocessing/` | Legacy flat-format cleaner and feature code; update planned in Phase 5. |
+| `src/preprocessing/` | Typed relational loading and chronological feature/target exports. |
 | `src/models/` | Keeps training code separate for each prediction problem. |
 | `src/evaluation/` | Measures and compares how well the predictions work. |
 | `src/visualization/` | Turns results and errors into charts. |
@@ -150,7 +174,7 @@ The corrected seeded run has **143 nonzero receipt outcomes out of 900** per hor
 | `artifacts/models/` | Stores trained models so they can be loaded without retraining. |
 | `artifacts/evaluation_results/` | Stores calculated metrics and model comparison tables. |
 | `reports/` | Holds written findings and figures. |
-| `tests/` | Checks the setup, linked synthetic data and legacy preprocessing. |
+| `tests/` | Checks the setup, linked data, snapshots and feature exports. |
 
 The Python files in the future-phase folders are placeholders. Empty output folders contain a `.gitkeep` file so Git includes the folder without including generated results.
 
@@ -193,17 +217,17 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 
 ## Phase tracker
 
-**Original lab:** Phase 1 (setup) is complete. The original flat generator has been replaced; the preprocessing code and notebooks remain as a reference until they are updated for linked data.
+**Original lab:** Phase 1 (setup) is complete. Linked tables and snapshots replace the flat workflow.
 
 | Revised phase | Status | What you'll learn |
 | --- | --- | --- |
 | 1. Inspect and propose | Approved | See how the connected entities address the gaps in the flat PO dataset. |
 | 2. Generate relational data | Complete, approved | Inspect linked CSV tables produced from a fixed seed. |
 | 3. Validate and document data | Complete, approved | Check dates, quantities and keys; read the data dictionary. |
-| 4. Build baseline and snapshots | Complete; ready for review | Estimate inbound volumes without counting the same cases twice. |
-| 5. Prepare model inputs | Not started | Create PO and DC features from only what was known at each cutoff. |
+| 4. Build baseline and snapshots | Complete, approved | Estimate inbound volumes without counting the same cases twice. |
+| 5. Prepare model inputs | Complete; ready for review | Create PO and DC features from only what was known at each cutoff. |
 | 6. Train and compare PO models | Not started | Predict delay, days late, received cases and transit time. |
 | 7. Train and compare DC models | Not started | Forecast daily inbound cases by DC and category and compare to the baseline. |
 | 8. Evaluate and report | Not started | Measure errors on held-out data and explain the charts. |
 
-Review the Phase 4 forecasts and scores before approving Phase 5.
+Review the Phase 5 datasets before approving Phase 6.

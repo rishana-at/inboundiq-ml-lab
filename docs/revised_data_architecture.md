@@ -1,6 +1,6 @@
 # Revised inbound data architecture
 
-This is the approved architecture. Phases 2 and 3 implement and validate the linked data sources; Phase 4 implements the rule baseline. Model training remains for later phases. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
+This is the approved architecture. Phases 2 and 3 implement and validate the linked data sources; Phase 4 implements the rule baseline, and Phase 5 exports model inputs. Model training remains for later phases. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
 
 ## What the original lab did
 
@@ -11,7 +11,7 @@ At the Phase 1 inspection, the lab contained a flat generator and preprocessing 
 - **Shipment:** `shipment_id`, `dispatch_date`, `transport_mode`, `carrier_id`, `origin_country`, `destination_country`, `distance_km`, `carrier_historical_delay_days`, `shipped_cases`.
 - **Outcome:** `actual_arrival_date`, `actual_received_cases`, `actual_transit_duration_days`, `delay_days`, `is_delayed`.
 
-`clean_data.py` checks the flat schema, flags outliers and fills gaps for exploration. `feature_engineering.py` separates PO creation, confirmation and dispatch inputs, defines the four targets, prepares preprocessors and implements a chronological train/test split. Reuse these ideas, the supplier/route patterns and the reproducible seed. Contrary to the attachment's starting assumption, the model and evaluation modules are still docstring stubs; there are **no trained models, predictions or evaluation scores** in this checkout.
+At inspection, the flat cleaner flagged outliers and the feature module sketched PO creation, confirmation and dispatch inputs. Phase 5 replaces these flat paths with typed relational joins and chronological feature exports. There are still **no trained models**.
 
 The flat design cannot represent multi-line POs, separate acknowledgements, missing or multiple ASNs (shipment notices), multiple receipts, unconverted plans, or what was known on a past day. It also lacks planners, MABD and fiscal alignment, dock schedules, receiving capacity, and forecast/exception tracking. The revision separates these records instead of adding more columns to the old CSV.
 
@@ -150,9 +150,20 @@ A PO-level prediction helps manage a supplier order or shipment. A DC-level pred
 | --- | --- | --- | --- |
 | PO delay classification | Late (0/1) at PO line grain; compare first physical arrival to original line due date. Keep unobserved arrivals unlabeled and report coverage. | Ordered cases, due date, DC, category, planner and prior supplier stats at PO creation. | Flag orders for follow-up. |
 | PO delay days regression | Nonnegative days from original due date to first physical arrival, one closed PO line; zero for early/on-time. | Same PO creation inputs. | Decide how much lead time to allow. |
-| PO received quantity | Sum of posted GRN cases over a completed line, one PO line. | PO creation inputs plus acknowledged cases/revised date when recorded; keep missing-ack features explicit if comparing a creation fallback. | Estimate how much stock will actually reach the DC. |
-| PO shipment ETA / transit | Actual transit days from dispatch to physical arrival for a matched shipment portion; add predicted days to dispatch to estimate ETA. | Dispatch date, shipped cases, route, carrier and prior stats when shipment/ASN is visible. Use a matched arrival event for the label, not ETA or posting date; skip unavailable matches and report coverage. | Schedule labour and slots around shipment arrival. |
+| PO received quantity | Sum of posted GRN cases over a completed line, one PO line. | PO creation inputs plus the first visible acknowledgement quantities and confirmed ship timing. No creation fallback is mixed into this dataset. | Estimate how much stock will actually reach the DC. |
+| PO shipment ETA / transit | Actual transit days from dispatch to physical arrival for a matched shipment portion; add predicted days to dispatch to estimate ETA. | Dispatch timing, shipped cases, distance, carrier, ETA and prior supplier stats when the ASN is visible. A matched arrival event supplies the label. | Schedule labour and slots around shipment arrival. |
 | DC inbound cases | Actual posted GRN case sum by DC × target date × category, paired to one pre-target snapshot per feature row. | Stage-specific baseline portions, supplier history, lagged receipts, calendar and known carrier/dock/capacity details. | Plan staffing and spot potential DC or chamber overloads. |
+
+### Phase 5 feature and split contract
+
+- **Creation (both delay tasks):** ordered cases, original lead time, due weekday, supplier and country, planner, DC, category and SKU, plus the latest published supplier on-time rate, fill rate and ASN coverage. Scorecards are computed from prior closed source transactions and must have been published strictly before the prediction. No scorecard means blank, not zero.
+- **Acknowledgement (quantity):** creation features plus acknowledged cases, the share of ordered cases acknowledged, and days from creation to the confirmed ship date. Supplier history is refreshed at acknowledgement. Only scored lines that closed and had an acknowledgement qualify.
+- **ASN visibility (transit):** creation features plus shipped cases, distance, carrier ID/type, days from order to dispatch, and the ASN's estimated transit days. Supplier history is refreshed when the ASN became visible. Unmatched shipments and notices first visible after arrival are unscored.
+- **DC snapshot:** stage and horizon; DC/category; unweighted and confidence-weighted ledger buckets; their ordered, acknowledged and planned confidence ratios (blank on empty buckets); raw, adjustment and final forecast cases; confirmed share; historical receipt run rate; fiscal week/period, weekday and holiday; same fiscal week/weekday last year; and facility cases/day, available doors and chamber cases/day known before the dock cutoff. Capacity is blank in earlier stages. No matching last-year fiscal week, including an unmatched week 53, means blank rather than zero.
+
+Each `ml_*.csv` contains only labeled rows. An unobserved first arrival is not treated as on time; for a line still open at the data cutoff, an observed classification label is conservatively timestamped at the cutoff. Delay-days and quantity labels wait for line close. Transit labels use first physical arrival from a matched receipt and become visible at first posting. DC examples come from scored Phase 4 snapshots; a covered no-receipt day is zero, and unscored future dates are excluded.
+
+The splitter puts roughly 60%/20%/20% of the distinct cohort dates into train, validation and test before exclusions. PO rows share a cohort with the whole PO, based on creation day; DC snapshots share a cohort with all rows for their target day. Before the next split's first prediction, both the current group's last prediction and its last label must be available; otherwise the entire group is excluded. The resulting row percentages need not be exactly 60/20/20. `TASKS` in `src/preprocessing/feature_engineering.py` is the column allowlist. The validator checks feature visibility, label timing, group isolation, split ordering, and reconciliation to the as-of inputs. Nothing is imputed, encoded, scaled or trained in Phase 5.
 
 For the DC task, compare the rule baseline with Linear Regression, Random Forest, HistGradientBoosting, CatBoost and XGBoost if appropriate. Report MAE, RMSE, R², WMAPE and signed forecast bias (positive means overforecast). WMAPE divides the sum of absolute errors by total actual cases; don't compute it if that total is zero. For PO classification keep precision, recall, F1, confusion matrix and ROC-AUC where defined; accuracy alone can look good if most orders are on time, even when the model misses most late orders. Keep MAE, RMSE and R² for PO regression.
 
@@ -181,7 +192,7 @@ After both fixes, the dock-stage WMAPE and total signed bias are **154.18% / +14
 | --- | --- |
 | `src/data_generation/generate_data.py` and `src/utils/config.py` | Phase 2 replaced the flat generator at the existing entry point. It keeps the seed and core simulation patterns and writes linked source CSVs to `data/raw/`. |
 | `src/validation/` and [data dictionary](data_dictionary.md) | Phase 3 validates the source CSVs independently of model preprocessing and documents their actual columns, keys and allowed blanks. |
-| `src/preprocessing/clean_data.py`, `src/preprocessing/feature_engineering.py` | Adapt the existing validation and feature entry points to relational joins, as-of features, and chronological three-way splits. Write PO and DC feature views to `data/processed/` rather than treating the old flat files as inputs. |
+| `src/preprocessing/clean_data.py`, `src/preprocessing/feature_engineering.py` | Load typed linked data, join features as of prediction time, and write PO/DC CSVs with chronological splits. |
 | `notebooks/01_data_exploration.ipynb`, `02_feature_engineering.ipynb`, `03_model_experiments.ipynb` | Teach keys, event flow and coverage, then snapshots and leakage checks, then held-out model comparisons. |
 | `src/models/`, `src/evaluation/`, `src/visualization/charts.py` | Fill the existing four PO model stubs and shared metric/comparison/chart stubs. Add one DC model entry point, `src/models/inbound_cases_forecast.py`. |
 | `tests/test_generate_data.py`, `tests/test_preprocessing.py` | Extend the existing tests for the new relationships and features. |
@@ -204,7 +215,7 @@ Phase 3 writes the data-quality report under `reports/`. Phase 4 uses `src/forec
 | 2 | Implement the relational generator and produce entity CSVs. | Complete; approved |
 | 3 | Validate the data and write the data dictionary. | Complete; ready for review |
 | 4 | Build the rule-based baseline and forecast snapshots. | Complete; ready for review |
-| 5 | Prepare PO and DC model features and splits. | Not started |
+| 5 | Prepare PO and DC model features and splits. | Complete; ready for review |
 | 6 | Train and compare the four PO-level tasks. | Not started |
 | 7 | Train and compare the DC-level models against the baseline. | Not started |
 | 8 | Evaluate all models and generate charts and reports. | Not started |

@@ -440,7 +440,47 @@ def validate_forecasts(tables, outputs, receipts, report):
                     forecast, replay["inbound_forecasts"], grain, fields, report)
 
 
-def validate_data(raw_dir, forecast_dir=None):
+def validate_ml_features(tables, outputs, features_dir, report):
+    from src.preprocessing.feature_engineering import SPLITS, TASKS, TIMES, build_datasets
+
+    try:
+        expected = build_datasets(tables, outputs)
+    except (ValueError, KeyError) as error:
+        report.record("ML inputs can build non-overlapping datasets", 1, str(error))
+        return
+    for name, task in TASKS.items():
+        try:
+            frame = pd.read_csv(features_dir / f"ml_{name}.csv")
+        except (OSError, UnicodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as error:
+            report.record(f"{name}: ML export readable", 1, str(error))
+            continue
+        unexpected = set(frame) ^ set(task.columns)
+        report.record(f"{name}: stage feature allowlist and exact columns", len(unexpected), ", ".join(sorted(unexpected)))
+        if unexpected:
+            continue
+        dates = [*TIMES, *(["forecast_date"] if name == "dc_inbound" else [])]
+        for column in dates:
+            frame[column] = pd.to_datetime(frame[column], format="ISO8601", errors="coerce")
+        report.require(f"{name}: inputs and target known on the correct side of prediction",
+                       frame.features_available_at.le(frame.prediction_at)
+                       & frame.label_available_at.gt(frame.prediction_at))
+        group_splits = frame.groupby(task.group, dropna=False).split.nunique()
+        report.record(f"{name}: no entity or target date crosses splits",
+                      group_splits.ne(1).sum() + frame[task.group].isna().sum())
+        windows = frame.groupby("split").agg(
+            start=("prediction_at", "min"), end=("prediction_at", "max"), last_label=("label_available_at", "max"),
+        ).reindex(SPLITS)
+        report.record(f"{name}: chronological splits with mature labels",
+                      len(set(frame.split) ^ set(SPLITS))
+                      + (~(windows.end.lt(windows.start.shift(-1)) & windows.last_label.lt(windows.start.shift(-1)))).iloc[:-1].sum())
+        compare_derived(f"{name}: feature values and labels reconcile to as-of source", frame, expected[name],
+                        list(task.keys), [column for column in task.columns if column not in task.keys], report,
+                        atol=1e-9)
+
+
+def validate_data(raw_dir, forecast_dir=None, features_dir=None):
+    if features_dir is not None and forecast_dir is None:
+        forecast_dir = PROCESSED_DATA_DIR
     report = Report(forecast_requested=forecast_dir is not None)
     tables = load_tables(raw_dir, report)
     outputs = load_tables(forecast_dir, report, FORECAST_SCHEMAS) if report.forecast_requested else {}
@@ -468,6 +508,8 @@ def validate_data(raw_dir, forecast_dir=None):
         validate_forecasts(tables, outputs, receipts, report)
     elif outputs:
         report.observations.append("Forecast reconciliation was blocked by source business-rule failures.")
+    if features_dir is not None and not report.failures:
+        validate_ml_features(tables, outputs, features_dir, report)
     return report
 
 
@@ -502,8 +544,10 @@ def main():
     parser.add_argument("--report-dir", type=Path, default=REPORTS_DIR)
     parser.add_argument("--forecast-dir", type=Path, nargs="?", const=PROCESSED_DATA_DIR,
                         help="Also validate forecast outputs (default directory: data/processed).")
+    parser.add_argument("--features-dir", type=Path, nargs="?", const=PROCESSED_DATA_DIR,
+                        help="Also validate Phase 5 feature exports (implies forecast validation).")
     args = parser.parse_args()
-    report = validate_data(args.raw_dir, args.forecast_dir)
+    report = validate_data(args.raw_dir, args.forecast_dir, args.features_dir)
     write_reports(report, args.report_dir)
     print(f"Data quality: {len(report.checks) - report.failures} passed, {report.failures} failed.")
     for check in report.checks:

@@ -1,142 +1,199 @@
-"""Prepare inputs that are available at each prediction point."""
+"""Export chronological, labeled feature datasets without training any models."""
 
-from math import ceil
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
 
 import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from src.preprocessing.clean_data import CLEANED_PATH, DATE_COLUMNS
-from src.utils.config import PROCESSED_DATA_DIR
+from src.data_generation.generate_data import HISTORY_END
+from src.forecasting.baseline import ESTIMATES, VOLUME
+from src.preprocessing.clean_data import load_inputs
+from src.utils.config import PROCESSED_DATA_DIR, RAW_DATA_DIR
 
-ENGINEERED_PATH = PROCESSED_DATA_DIR / "engineered_purchase_orders.csv"
-PO_NUMERICAL = (
-    "ordered_cases", "planned_lead_time_days", "supplier_reliability_score",
-    "supplier_historical_avg_delay_days", "supplier_historical_fill_rate",
-    "supplier_partial_delivery_frequency", "supplier_lead_time_variability_days",
-    "po_month", "po_quarter", "po_day_of_week", "is_peak_season",
-    "expected_cases_from_fill_rate", "supplier_risk_score",
-)
-PO_CATEGORICAL = ("supplier_id", "supplier_country", "product_category", "destination_dc")
+SPLITS = ("train", "validation", "test")
+TIMES = ("cohort_date", "prediction_at", "features_available_at", "label_available_at")
+SUPPLIER = ("on_time_percentage", "fill_rate", "asn_percentage")
+PO_FEATURES = ("ordered_cases", "planned_lead_days", "due_weekday", "supplier_id", "supplier_country",
+               "planner_id", "dc_id", "category_id", "sku_id", *SUPPLIER)
+CONFIRMATION = ("acknowledged_quantity", "acknowledged_ratio", "confirmed_ship_lead_days")
+DISPATCH = ("shipped_cases", "distance_km", "carrier_id", "carrier_type", "dispatch_lead_days", "eta_transit_days")
+FISCAL = ("fiscal_week", "fiscal_period", "day_of_week", "holiday_flag")
+CONFIDENCE = tuple(f"{part}_confidence" for part in ("ordered", "acknowledged", "planned"))
+CAPACITY = ("facility_capacity", "available_doors", "chamber_capacity")
+DC_FEATURES = ("dc_id", "category_id", "stage", "forecast_horizon", *VOLUME, *ESTIMATES, *CONFIDENCE,
+               "raw_forecast_cases", "bias_adjustment_cases", "forecast_cases", "confirmed_percentage",
+               "run_rate", *FISCAL, "ly_received_cases", *CAPACITY)
 
-CONFIRMATION_NUMERICAL = (*PO_NUMERICAL, "confirmed_cases", "confirmed_cases_missing", "confirmed_to_ordered_ratio")
-DISPATCH_NUMERICAL = (
-    *CONFIRMATION_NUMERICAL, "distance_km", "shipped_cases", "carrier_historical_delay_days",
-    "carrier_delay_missing", "dispatch_month", "dispatch_day_of_week", "actual_prep_days",
-    "shipped_to_ordered_ratio", "shipped_to_confirmed_ratio", "is_partial_shipment",
-    "distance_per_planned_day",
-)
-DISPATCH_CATEGORICAL = (*PO_CATEGORICAL, "transport_mode", "carrier_id", "origin_country", "destination_country")
 
-FEATURE_SETS = {
-    "delay_classification": {
-        "stage": "PO creation", "numerical": PO_NUMERICAL, "categorical": PO_CATEGORICAL,
-        "target": "is_delayed",
-    },
-    "delay_regression": {
-        "stage": "PO creation", "numerical": PO_NUMERICAL, "categorical": PO_CATEGORICAL,
-        "target": "delay_days",
-    },
-    "quantity_prediction": {
-        "stage": "supplier confirmation", "numerical": CONFIRMATION_NUMERICAL, "categorical": PO_CATEGORICAL,
-        "target": "actual_received_cases",
-    },
-    "eta_prediction": {
-        "stage": "dispatch", "numerical": DISPATCH_NUMERICAL, "categorical": DISPATCH_CATEGORICAL,
-        "target": "actual_transit_duration_days",
-    },
+@dataclass(frozen=True)
+class Task:
+    keys: tuple[str, ...]
+    group: str
+    target: str
+    features: tuple[str, ...]
+
+    @property
+    def columns(self):
+        return list(dict.fromkeys((*self.keys, self.group, *TIMES, "split", *self.features, self.target)))
+
+
+TASKS = {
+    "delay_classification": Task(("po_line_id",), "po_id", "is_delayed", PO_FEATURES),
+    "delay_regression": Task(("po_line_id",), "po_id", "delay_days", PO_FEATURES),
+    "quantity_prediction": Task(("po_line_id",), "po_id", "actual_received_cases", PO_FEATURES + CONFIRMATION),
+    "eta_prediction": Task(("shipment_id", "po_line_id"), "po_id", "actual_transit_duration_days", PO_FEATURES + DISPATCH),
+    "dc_inbound": Task(("dc_id", "forecast_date", "category_id", "snapshot_id"), "forecast_date",
+                       "actual_cases", DC_FEATURES),
 }
 
 
-def engineer_features(cleaned):
-    """Use only the current row and the values known at each feature's stage."""
-    orders = cleaned.copy()
-    po_date, dispatch_date = orders["po_creation_date"], orders["dispatch_date"]
-    ordered, confirmed, shipped = orders["ordered_cases"], orders["confirmed_cases"], orders["shipped_cases"]
+def backward_join(left, right, by, right_on, *, exact=False):
+    return pd.merge_asof(left.sort_values("prediction_at"), right.sort_values(right_on), by=by,
+                         left_on="prediction_at", right_on=right_on, allow_exact_matches=exact)
 
-    orders["po_month"] = po_date.dt.month
-    orders["po_quarter"] = po_date.dt.quarter
-    orders["po_day_of_week"] = po_date.dt.dayofweek
-    orders["is_peak_season"] = po_date.dt.month.isin([10, 11, 12])
-    orders["expected_cases_from_fill_rate"] = ordered * orders["supplier_historical_fill_rate"]
-    orders["supplier_risk_score"] = 1 - orders["supplier_reliability_score"]
 
-    orders["confirmed_to_ordered_ratio"] = confirmed / ordered
-
-    orders["dispatch_month"] = dispatch_date.dt.month
-    orders["dispatch_day_of_week"] = dispatch_date.dt.dayofweek
-    orders["actual_prep_days"] = (dispatch_date - po_date).dt.days
-    orders["shipped_to_ordered_ratio"] = shipped / ordered
-    # The estimated confirmation is not evidence of a partial shipment.
-    known_confirmed = confirmed.mask(orders["confirmed_cases_missing"] | confirmed.le(0))
-    orders["shipped_to_confirmed_ratio"] = shipped / known_confirmed
-    orders["is_partial_shipment"] = shipped.lt(known_confirmed).astype("Float64")
-    orders["distance_per_planned_day"] = orders["distance_km"] / orders["planned_lead_time_days"].where(
-        orders["planned_lead_time_days"].gt(0)
+def with_supplier_history(frame, performance, event):
+    frame = frame.assign(prediction_at=frame[event])
+    history = performance[["supplier_id", "available_at", *SUPPLIER]].rename(
+        columns={"available_at": "history_available_at"},
     )
-    # The cleaned CSV uses all rows for its audit median. Model inputs must not.
-    orders["carrier_historical_delay_days"] = orders["carrier_historical_delay_days"].mask(
-        orders["carrier_delay_missing"]
+    result = backward_join(frame, history, "supplier_id", "history_available_at")
+    result["features_available_at"] = result[["prediction_at", "history_available_at"]].max(axis=1)
+    return result
+
+
+def build_po_candidates(raw):
+    lines = raw["purchase_order_lines"].merge(raw["purchase_orders"], on="po_id", validate="many_to_one").merge(
+        raw["suppliers"][["supplier_id", "supplier_country"]], on="supplier_id", validate="many_to_one",
     )
-    return orders
+    lines["cohort_date"] = lines.po_creation_date
+    lines["planned_lead_days"] = (lines.due_date - lines.po_creation_date).dt.days
+    lines["due_weekday"] = lines.due_date.dt.dayofweek + 1
+    receipts = raw["goods_receipts"]
+    outcomes = receipts.groupby("po_line_id").agg(
+        first_arrival=("actual_arrival_at", "min"), actual_received_cases=("grn_qty", "sum"),
+    )
+    performance = raw["supplier_performance"]
+    labeled = lines.join(outcomes, on="po_line_id").dropna(subset=["first_arrival"])
+    delay = with_supplier_history(labeled, performance, "po_creation_date")
+    raw_delay = (delay.first_arrival.dt.normalize() - delay.due_date).dt.days
+    delay["is_delayed"] = raw_delay.gt(0).astype(int)
+    delay["delay_days"] = raw_delay.clip(lower=0)
+    delay["label_available_at"] = delay.closed_at.fillna(HISTORY_END)
+    completed_delay = delay.dropna(subset=["closed_at"])
+
+    # One prediction at the first visible acknowledgement, not one per revision.
+    ack = raw["supplier_acknowledgements"].sort_values("available_at").drop_duplicates("po_line_id")
+    quantity = labeled.dropna(subset=["closed_at"]).merge(ack, on="po_line_id", validate="one_to_one")
+    quantity = quantity[quantity.available_at.lt(quantity.closed_at)].copy()
+    quantity["acknowledged_ratio"] = quantity.acknowledged_quantity / quantity.ordered_cases
+    quantity["confirmed_ship_lead_days"] = (quantity.revised_sta - quantity.po_creation_date).dt.days
+    quantity = with_supplier_history(quantity, performance, "available_at")
+    quantity["label_available_at"] = quantity.closed_at
+
+    arrivals = receipts.groupby(["po_line_id", "shipment_id"], as_index=False).agg(
+        arrival=("actual_arrival_at", "min"), label_available_at=("posted_at", "min"),
+    )
+    transit = raw["asns"].merge(lines, on="po_line_id", validate="many_to_one").merge(
+        arrivals, on=["po_line_id", "shipment_id"], validate="one_to_one",
+    ).merge(raw["carriers"][["carrier_id", "carrier_type"]], on="carrier_id", validate="many_to_one")
+    transit = transit[transit.available_at.lt(transit.arrival)].copy()
+    transit["actual_transit_duration_days"] = (transit.arrival.dt.normalize() - transit.shipment_date).dt.days
+    transit["dispatch_lead_days"] = (transit.shipment_date - transit.po_creation_date).dt.days
+    transit["eta_transit_days"] = (transit.eta - transit.shipment_date).dt.days
+    transit = with_supplier_history(transit, performance, "available_at")
+    return dict(delay_classification=delay, delay_regression=completed_delay,
+                quantity_prediction=quantity, eta_prediction=transit)
 
 
-def build_linear_preprocessor(num_cols, cat_cols):
-    """Return an unfitted transformer that fills gaps, scales and one-hot encodes."""
-    return ColumnTransformer([
-        ("numeric", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), list(num_cols)),
-        ("category", OneHotEncoder(handle_unknown="ignore"), list(cat_cols)),
-    ])
+def build_dc_candidates(raw, forecasts):
+    calendar = raw["fiscal_calendar"]
+    frame = forecasts["inbound_forecasts"].merge(
+        forecasts["forecast_snapshots"][["snapshot_id", "stage"]], on="snapshot_id", validate="many_to_one",
+    ).merge(forecasts["forecast_accuracy"][["forecast_id", "actual_cases", "evaluated_at"]],
+            on="forecast_id", validate="one_to_one").rename(
+        columns={"evaluated_at": "label_available_at", "forecast_created_at": "prediction_at"},
+    ).merge(calendar[["calendar_date", "fiscal_year", *FISCAL]], left_on="forecast_date", right_on="calendar_date",
+            validate="many_to_one")
+    frame["cohort_date"] = frame.forecast_date
+    fiscal_key = ["dc_id", "category_id", "fiscal_year", "fiscal_week", "day_of_week"]
+    prior = raw["ly_actuals"][fiscal_key + ["received_cases", "prior_year_calendar_date"]].copy()
+    prior["fiscal_year"] += 1
+    prior["ly_available_at"] = prior.prior_year_calendar_date + pd.Timedelta(days=1)
+    prior = prior.rename(columns={"received_cases": "ly_received_cases"})
+    frame = frame.merge(prior.drop(columns="prior_year_calendar_date"), on=fiscal_key, how="left", validate="many_to_one")
+    frame["ly_available_at"] = frame.ly_available_at.where(frame.ly_available_at.lt(frame.prediction_at))
+    frame["ly_received_cases"] = frame.ly_received_cases.where(frame.ly_available_at.notna())
+
+    keys = ["dc_id", "forecast_date"]
+    limits = raw["dc_capacity"].rename(columns={"capacity_date": "forecast_date", "cases_per_day": "facility_capacity",
+                                               "available_at": "capacity_available_at"})
+    dock = frame[frame.stage.eq("dock")][["forecast_id", "category_id", "prediction_at", *keys]]
+    dock = backward_join(dock, limits, keys, "capacity_available_at").merge(
+        raw["dc_category_chambers"], on=["dc_id", "category_id"], validate="many_to_one",
+    ).merge(raw["dc_chamber_limits"].rename(columns={"cases_per_day": "chamber_capacity"}),
+            on=["chamber_id", "capacity_id"], how="left", validate="many_to_one")
+    frame = frame.merge(dock[["forecast_id", "capacity_available_at", *CAPACITY]], on="forecast_id",
+                        how="left", validate="one_to_one")
+    frame["features_available_at"] = frame[["latest_source_at", "feedback_available_at", "ly_available_at",
+                                             "capacity_available_at"]].max(axis=1).fillna(frame.prediction_at)
+    for part in ("ordered", "acknowledged", "planned"):
+        frame[f"{part}_confidence"] = frame[f"{part}_estimate_cases"] / frame[f"{part}_cases"].where(
+            frame[f"{part}_cases"].gt(0),
+        )
+    return frame
 
 
-def build_tree_preprocessor(num_cols, cat_cols):
-    """Return an unfitted transformer without scaling; dense output also works with histogram trees."""
-    return ColumnTransformer([
-        ("numeric", SimpleImputer(strategy="median"), list(num_cols)),
-        ("category", OneHotEncoder(handle_unknown="ignore", sparse_output=False), list(cat_cols)),
-    ])
+def split_chronologically(frame, group):
+    """Group by business entity, then purge windows crossing the next prediction period."""
+    dates = pd.Index(frame.cohort_date.unique()).sort_values()
+    if len(dates) < 3:
+        raise ValueError("At least three distinct cohort dates are needed for chronological splits.")
+    first = max(1, int(len(dates) * .6))
+    second = max(first + 1, int(len(dates) * .8))
+    frame = frame.copy()
+    frame["split"] = "test"
+    frame.loc[frame.cohort_date.lt(dates[second]), "split"] = "validation"
+    frame.loc[frame.cohort_date.lt(dates[first]), "split"] = "train"
+    for previous, following in zip(SPLITS, SPLITS[1:]):
+        boundary = frame.loc[frame.split.eq(following), "prediction_at"].min()
+        current = frame.split.eq(previous)
+        overlap = current & (frame.prediction_at.ge(boundary) | frame.label_available_at.ge(boundary))
+        frame = frame.loc[~(current & frame[group].isin(frame.loc[overlap, group]))].copy()
+    if set(frame.split) != set(SPLITS):
+        raise ValueError("Insufficient non-overlapping labeled rows for all three splits.")
+    return frame.sort_values(["prediction_at", group], kind="stable").reset_index(drop=True)
 
 
-def prepare_catboost_features(df, num_cols, cat_cols):
-    """Select features and keep categories as strings for CatBoost."""
-    cat_cols = list(cat_cols)
-    X = df.loc[:, [*num_cols, *cat_cols]].copy()
-    for column in num_cols:
-        # CatBoost accepts float NaN, not pandas' nullable pd.NA.
-        X[column] = X[column].astype(float)
-    for column in cat_cols:
-        X[column] = X[column].astype("string").fillna("__missing__").astype(str)
-    return X, cat_cols
-
-
-def chronological_train_test_split(df, date_col="po_creation_date", test_size=0.2):
-    """Hold out recent orders, keeping all orders from the cutoff day together."""
-    if not 0 < test_size < 1:
-        raise ValueError("test_size must be between 0 and 1.")
-    dates = pd.to_datetime(df[date_col]).dt.normalize()
-    if dates.isna().any() or dates.nunique() < 2:
-        raise ValueError("Chronological split needs at least two distinct dates and no missing dates.")
-    positions = dates.to_numpy().argsort(kind="stable")
-    sorted_dates = dates.iloc[positions]
-    test_start = min(len(df) - ceil(len(df) * test_size), len(df) - 1)
-    test_start = max(test_start, 1)
-    cutoff = max(sorted_dates.iloc[test_start], sorted_dates[sorted_dates.gt(sorted_dates.iloc[0])].iloc[0])
-    train_mask = sorted_dates.lt(cutoff).to_numpy()
-    return df.iloc[positions[train_mask]].copy(), df.iloc[positions[~train_mask]].copy()
+def build_datasets(raw, forecasts):
+    candidates = build_po_candidates(raw)
+    candidates["dc_inbound"] = build_dc_candidates(raw, forecasts)
+    return {name: split_chronologically(candidates[name], task.group)[task.columns] for name, task in TASKS.items()}
 
 
 def main():
-    cleaned = pd.read_csv(CLEANED_PATH, parse_dates=list(DATE_COLUMNS), dtype={"confirmed_cases": "Int64"})
-    engineered = engineer_features(cleaned)
-    ENGINEERED_PATH.parent.mkdir(parents=True, exist_ok=True)
-    engineered.to_csv(ENGINEERED_PATH, index=False, date_format="%Y-%m-%d")
-    print(f"Engineered {len(engineered):,} purchase orders ({len(engineered.columns)} columns).")
-    for problem, spec in FEATURE_SETS.items():
-        print(f"  {problem}: {spec['stage']}; {len(spec['numerical'])} numeric + "
-              f"{len(spec['categorical'])} categorical -> {spec['target']}")
-    print(f"Saved engineered dataset to: {ENGINEERED_PATH}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raw-dir", type=Path, default=RAW_DATA_DIR)
+    parser.add_argument("--forecast-dir", type=Path, default=PROCESSED_DATA_DIR)
+    parser.add_argument("--output-dir", type=Path, default=PROCESSED_DATA_DIR)
+    args = parser.parse_args()
+    try:
+        raw, forecasts = load_inputs(args.raw_dir, args.forecast_dir)
+        datasets = build_datasets(raw, forecasts)
+    except ValueError as error:
+        parser.exit(1, f"{error}\n")
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    for name, frame in datasets.items():
+        task = TASKS[name]
+        frame.to_csv(args.output_dir / f"ml_{name}.csv", index=False)
+        print(f"ml_{name}: {frame.shape[0]:,} rows × {frame.shape[1]} columns; {len(task.features)} features")
+        print(f"  {task.target}: min={frame[task.target].min()}, mean={frame[task.target].mean():.2f}, "
+              f"max={frame[task.target].max()}")
+        for split in SPLITS:
+            selected = frame[frame.split.eq(split)]
+            print(f"  {split}: {len(selected):,}, prediction dates {selected.prediction_at.min():%Y-%m-%d} "
+                  f"to {selected.prediction_at.max():%Y-%m-%d}")
 
 
 if __name__ == "__main__":
