@@ -182,6 +182,7 @@ def generate_orders(rng, tables, profiles, n_orders):
                     congestion = int(eta.month in (10, 11, 12) and rng.random() < .3)
                     actual = eta + (int(rng.integers(-2, 2)) + congestion + (carrier % 4 == 0) + disruption) * DAY
                     actual += DAY if actual in holiday_dates else pd.Timedelta(0)
+                    receiving_day = actual
                     reported_at = dispatched + int(rng.integers(0, 2)) * DAY
                     shipment_id = f"SHP-{line_id:05}-{part + 1}"
                     asn = None
@@ -194,7 +195,7 @@ def generate_orders(rng, tables, profiles, n_orders):
                         replacement = None
                         for rebook in range(1 + int(rng.random() < .16)):
                             booked_at = reported_at if rebook == 0 else slot_day - DAY
-                            if booked_at >= HISTORY_END:
+                            if booked_at >= HISTORY_END or booked_at > receiving_day:
                                 break
                             if rebook:
                                 slot_day += DAY
@@ -213,9 +214,10 @@ def generate_orders(rng, tables, profiles, n_orders):
                                                  replacement, None, booked_at))
                             bookings.append((appt_id, asn))
                             replacement = appt_id
+                            receiving_day = max(receiving_day, slot_day)
 
                     arrived_at = actual + pd.Timedelta(hours=8)
-                    posted = actual + int(rng.random() < .20) * DAY
+                    posted = receiving_day + int(rng.random() < .20) * DAY
                     received = max(1, int(quantity * rng.uniform(.78, .96))) if rng.random() < (1 - fill) else quantity
                     receipt_parts = [received // 2, received - received // 2] if received >= 4 and rng.random() < .19 else [received]
                     for offset, grn_qty in enumerate(receipt_parts):

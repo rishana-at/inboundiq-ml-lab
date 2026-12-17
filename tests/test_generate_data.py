@@ -12,6 +12,14 @@ class InboundDataTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tables = generate_inbound_tables()
 
+    def test_early_booked_trucks_can_arrive_but_not_post_before_the_slot(self):
+        t = self.tables
+        booked = t["appointment_asns"].merge(t["dock_appointments"], on="appointment_id")
+        current = booked.sort_values("available_at").drop_duplicates("asn_id", keep="last")
+        receipts = t["goods_receipts"].merge(current[["asn_id", "appointment_date"]], on="asn_id")
+        self.assertTrue(receipts.actual_arrival_at.dt.normalize().lt(receipts.appointment_date).any())
+        self.assertTrue(receipts.receipt_date.ge(receipts.appointment_date).all())
+
     def test_keys_are_present_and_unique(self):
         keys = {
             "fiscal_calendar": "calendar_date", "categories": "category_id", "skus": "sku_id",

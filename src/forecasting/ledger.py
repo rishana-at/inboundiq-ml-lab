@@ -123,13 +123,11 @@ def build_ledger(tables, lines, receipts, cutoff, stage, holidays):
 
     nonempty = [frame for frame in portions if not frame.empty]
     ledger = pd.concat(nonempty, ignore_index=True) if nonempty else portions[0].copy()
-    # Roll recently overdue estimates forward once. Do not indefinitely carry stale lines.
-    date = cutoff.normalize()
-    ledger = ledger.loc[ledger.forecast_date.ge(date - 7 * DAY)].copy()
-    ledger["forecast_date"] = ledger.forecast_date.clip(lower=date + DAY)
+    # A known holiday can move a date; merely passing the date is not a new ETA.
     shift = ledger.forecast_date.isin(holidays) & ~ledger.booked
     while shift.any():
         ledger.loc[shift, "forecast_date"] += DAY
         shift = ledger.forecast_date.isin(holidays) & ~ledger.booked
+    ledger = ledger.loc[ledger.forecast_date.gt(cutoff.normalize())].copy()
     ledger["expected_cases"] = ledger.cases * ledger.weight
     return ledger.drop(columns="booked"), history

@@ -59,6 +59,20 @@ class ForecastTests(unittest.TestCase):
         self.assertEqual(appointment_details(tables, cutoff + pd.Timedelta(seconds=1)).appointment_date.item(),
                          pd.Timestamp("2024-11-05"))
 
+    def test_overdue_plans_are_not_reassigned_to_the_one_day_target(self):
+        target = pd.Timestamp("2024-11-18")
+        tables = dict(self.tables)
+        tables["planned_arrivals"] = pd.DataFrame({
+            "planned_arrival_id": [-1, -2, -3], "dc_id": [1] * 3, "category_id": [1] * 3,
+            "planned_cases": [100, 200, 30],
+            "planned_arrival_date": [target - pd.Timedelta(days=4), target - pd.Timedelta(days=1), target],
+            "available_at": [target - pd.Timedelta(days=30)] * 3,
+        })
+        forecasts = build_forecasts(tables, target, target)["inbound_forecasts"]
+        rows = forecasts.query("dc_id == 1 and category_id == 1")
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(rows.planned_cases.eq(30).all(), rows[["forecast_horizon", "planned_cases"]])
+
     def test_future_records_do_not_change_earlier_forecasts(self):
         start = pd.Timestamp("2024-11-04")
         before = build_forecasts(self.tables, start, start)

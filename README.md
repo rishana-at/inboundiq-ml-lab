@@ -72,7 +72,7 @@ If activation is blocked, use `.\.venv\Scripts\python.exe -m src.data_generation
 | `tests/test_generate_data.py` | Checks identifiers, links, balances, event order, derived outputs and repeatability. This is a smoke test, not the full Phase 3 data-quality report. |
 | `tests/legacy_purchase_orders.json` | Small, fixed flat-format examples for the existing preprocessing tests while those modules await their Phase 5 update. |
 
-The synthetic fiscal calendar uses ISO weeks with 4-4-5 period grouping. An observed receipt date is kept separately from physical arrival and posting time. The generator adds no actual receipts on or after January 1, 2025, although planned arrivals, due dates and appointments can extend into the future. WMS stock is a receipt-only teaching snapshot for selected stocked SKUs; it does not simulate reservations or outbound movements and is not a forecast input.
+The synthetic fiscal calendar uses ISO weeks with 4-4-5 period grouping. An observed receipt date is kept separately from physical arrival and posting time. A truck can arrive before its dock slot, but a booked shipment is not received into stock before that slot. The generator adds no actual receipts on or after January 1, 2025, although planned arrivals, due dates and appointments can extend into the future. WMS stock is a receipt-only teaching snapshot for selected stocked SKUs; it does not simulate reservations or outbound movements and is not a forecast input.
 
 **Scope:** The generator writes source data only; Phase 4 writes six separate outputs. The original flat generator was replaced; it no longer writes `synthetic_purchase_orders.csv`. The original cleaner, feature module and notebooks still expect that flat schema and will not read the linked tables. Keep any previously generated flat CSV only for historical reference; use the new CSVs to review Phase 2.
 
@@ -109,7 +109,7 @@ A **snapshot** is a saved view of what the planner could see at a cutoff. An ASN
 
 **Count cases once.** If a line has 1,000 ordered, 900 acknowledged and 700 shipped, there are 700 shipped, 200 acknowledged but unshipped, and 100 still unconfirmed—not 2,600. If the last 100 are weighted at 50% and the first two portions at 100%, the estimate is 950. If 300 shipped cases are already received, only 400 of those 700 are still inbound. If that order came from a 1,200-case plan, only the 200 not allocated to the PO are additional planned cases.
 
-The rule assigns each portion one date and a confidence weight. Dock slots override shipment ETAs when visible. For acknowledgements, the confirmed ship date gets a rough transit estimate (4 days for the simulated road countries, 21 elsewhere); unconfirmed orders use the original due date. Estimates up to seven days overdue roll forward to the next day, and unbooked estimates on holidays move to the next non-holiday. Recent receipt activity weights no-PO plans. Supplier on-time, fill and ASN coverage scores weight orders and acknowledgements; without history the respective defaults are 75%, 85% and 85%. WMS inventory is not an input.
+The rule assigns each portion one date and a confidence weight. Dock slots override shipment ETAs when visible. For acknowledgements, the confirmed ship date gets a rough transit estimate (4 days for the simulated road countries, 21 elsewhere); unconfirmed orders use the original due date. Unbooked estimates on holidays move to the next non-holiday. A missed date does not become tomorrow's forecast without a new date: the cases may still be open, but the rule has no new evidence about when they'll arrive. Recent receipt activity weights no-PO plans. Supplier on-time, fill and ASN coverage scores weight orders and acknowledgements; without history the respective defaults are 75%, 85% and 85%. WMS inventory is not an input.
 
 The CSV separates **raw forecast cases** from the **bias adjustment**. After four earlier scores for the same stage, horizon, DC and category, with positive total actual and raw cases, the lab scales the raw forecast by past actual cases divided by past raw estimates (limited to 0.75–1.25). Only accuracy available before the cutoff counts. Suggestions flag the highest-volume category for review when the dock-stage estimate exceeds known capacity; they never move a booking.
 
@@ -124,6 +124,13 @@ The baseline writes these local CSVs to `data/processed/`:
 | `forecast_accuracy.csv` | Each covered forecast matched to posted GRNs for the same DC, category and date. Forecasts from January 1 onward have no known actuals and aren't scored. |
 
 The CLI reports **dock-stage** results separately at 1 and 7 days so the same outcome is not counted four times. **WMAPE** is total absolute error divided by total actual cases; **MAPE** averages percentage errors only where actual cases were nonzero; **MAD** is the average absolute miss in cases; **signed bias** is forecast minus actual (positive means overforecast). The validator rebuilds the visible ledger and reconciles capacity and scores against the source data.
+
+| Dock-stage horizon | WMAPE before → after | Total signed bias before → after |
+| --- | ---: | ---: |
+| 1 day | 392.91% → 154.18% | +180,992 → +14,232 cases |
+| 7 days | 159.41% → 158.16% | +9,822 → +8,067 cases |
+
+The corrected seeded run has **143 nonzero receipt outcomes out of 900** per horizon, **19 capacity breaches**, and **19 suggestions**. Both horizons still miss by more cases in absolute terms than the total volume received. The DC × date × category grid is sparse, planned cases may never turn into POs, and even an accurate arrival estimate can be a day off for a posted GRN. The [forecast diagnosis](docs/revised_data_architecture.md#phase-4-forecast-diagnosis) shows the comparison on unchanged source data as well.
 
 ## Where things live
 
