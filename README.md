@@ -1,8 +1,15 @@
 # InboundIQ ML Lab
 
-InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. We'll use fictional purchase orders (POs) to learn how models predict whether an order will arrive late, how many days late it will be, how many cases will arrive, and how long the shipment will take.
+InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. The original lab prepares fictional purchase orders (POs) for four prediction tasks: late or on time, days late, cases received, and transit duration. The revised goal adds a central forecast: **how many cases will arrive at each distribution centre (DC), on each day, for each product category, based on information known at the time of the forecast**.
 
-**Phase 1 checks the workspace. Phase 2 generates a fictional dataset. Phase 3 explores it and prepares inputs.** None of these phases trains models or produces evaluation scores.
+**Status: revised Phase 1 — architecture proposal awaiting approval.** The original generator and preprocessing still work with the flat PO dataset. No relational generator, inbound forecast, trained model or evaluation score exists yet. See the [revised data architecture](docs/revised_data_architecture.md) for the proposed tables, relationships, forecast logic and design decisions to review.
+
+## What the revised lab will represent
+
+- **Planning:** planners and buyers, replenishment plans, the daily MABD plan, and planned arrivals that do not yet have a PO.
+- **Order to receipt:** supplier records, multi-line POs, supplier acknowledgements, ASN shipment notices, carriers and dock appointments, through to partial goods receipts (GRNs) and measured supplier performance.
+- **DC operations and history:** doors, chambers and receiving capacity, plus prior-year receipts aligned by fiscal calendar and holidays.
+- **Forecast outputs:** forecasts as of planning, confirmation, shipment and dock scheduling; capacity breaches, rule-based recommendations, and accuracy against posted receipts. Ordered, acknowledged and shipped cases are stages of the same flow, so the forecast must not simply add them together.
 
 ## Phase 1: Set up on Windows
 
@@ -40,7 +47,7 @@ The optional automated checks exercise the environment check, generator and prep
 python -m unittest discover -s tests
 ```
 
-## Phase 2: Generate and inspect the purchase orders
+## Original lab: generate and inspect the flat PO dataset
 
 From the project root in PowerShell, with the environment from Phase 1 activated:
 
@@ -65,7 +72,7 @@ python -c "import pandas as pd; df = pd.read_csv('data/raw/synthetic_purchase_or
 
 `src/data_generation/generate_data.py` uses NumPy to draw repeatable values and Pandas to put them into a table and write the CSV. Each row represents one PO and its one tracked shipment; the orders were created in 2022–2024. The generator gives 24 fictional suppliers different starting profiles instead of making every order independent. For example, a supplier can usually dispatch on time but often ship fewer cases than ordered. Longer routes and transport mode affect transit time; carriers and year-end congestion add delays. A few rare major disruptions produce unusually long trips. Blanks in confirmed cases and carrier delay history imitate gaps in source data; a blank confirmed quantity is not a zero.
 
-For example, a retailer might order 500 cases, the supplier confirms 480, ships 400 in a partial shipment and the warehouse receives only 390. Only 390 is the target for received cases; these four quantities are not interchangeable. Phase 3 uses this dataset to examine patterns and decide how to handle missing or unusual values.
+For example, a retailer might order 500 cases, the supplier confirms 480, ships 400 in a partial shipment and the warehouse receives only 390. Only 390 is the target for received cases; these four quantities are not interchangeable. The original preprocessing uses this dataset to examine patterns and decide how to handle missing or unusual values.
 
 `tests/test_generate_data.py` uses Python's built-in `unittest` to check the generator without training anything. It checks examples of business rules, such as a shipment never arriving before dispatch, and confirms that using the same random seed gives the same table. These checks help catch bad data before you explore or model it.
 
@@ -84,7 +91,7 @@ Each stage can also use information from earlier stages. The latest value in a C
 
 Using a receiving outcome to predict another outcome on the same order would give the model information from the future. This is **data leakage**: for example, a model using the actual arrival date to predict whether a PO is late would already have the answer. At PO creation use only the creation-stage fields; add confirmed cases after confirmation and shipment fields only at dispatch. In a real dataset, calculate any supplier/carrier historical features from orders or shipments completed before the cutoff. An ETA can later be made by adding *predicted* transit days to the dispatch date (e.g., 5 predicted days after May 10 gives May 15).
 
-## Phase 3: Explore, clean and build features
+## Original lab: explore, clean and build features
 
 From the project root in PowerShell, with the Phase 1 environment activated:
 
@@ -121,7 +128,7 @@ The cleaner flags unusually high values above the 99th percentile and values out
 
 The engineered table puts the carrier gaps back: the median in the cleaned table uses all rows and is only for inspection. For modeling, split by date first, then fit the scikit-learn transformer on the older rows and apply it to the newer rows. Both transformers fill missing numbers using the training median and create indicator columns for categories. Linear models also get scaled numbers; trees can use the original units. CatBoost can keep the categories as strings and accept missing numbers.
 
-**Before approving Phase 4**, check the delay tail and missing values in notebook 01, confirm that neither output drops orders, and use notebook 02 to check which inputs each task is allowed to see and that all test dates come after the training dates. The generated CSVs and `reports/` figures are local outputs, not tracked by Git. No models have been trained yet.
+To review the original pipeline, check unusually long delays and missing values in notebook 01, confirm that neither output drops orders, and use notebook 02 to see what each task can know at prediction time. The generated CSVs and `reports/` figures are local outputs, not tracked by Git. These commands reproduce the original dataset; they do not generate the revised entities or train models.
 
 ## Where things live
 
@@ -143,7 +150,19 @@ The engineered table puts the carrier gaps back: the median in the cleaned table
 
 The Python files in the future-phase folders are placeholders. Empty output folders contain a `.gitkeep` file so Git includes the folder without including generated results.
 
-## What each Phase 1 file teaches
+### Revised folder plan (after approval)
+
+| Path | Planned role |
+| --- | --- |
+| `docs/` | Architecture now; a data dictionary for all CSVs in Phase 3. |
+| `data/raw/` | Separate CSVs for the linked source entities, replacing the old flat PO input. |
+| `src/data_generation/`, `src/preprocessing/` | Evolve the existing generator and preprocessing entry points; no second competing pipeline. |
+| `src/forecasting/` | New rule-based baseline and snapshots, independent of fitted models. |
+| `data/processed/` | As-of snapshots, PO and DC feature tables, and derived outputs such as capacity breaches and forecast accuracy. |
+| `src/models/`, `src/evaluation/`, `src/visualization/` | PO and DC model experiments, metrics and charts. |
+| `artifacts/`, `reports/` | Saved models, metric results, data-quality reporting and charts. |
+
+## What each setup file teaches
 
 | File | What it does and why |
 | --- | --- |
@@ -170,13 +189,17 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 
 ## Phase tracker
 
-| Phase | Status | What you'll learn |
-| --- | --- | --- |
-| 1. Project setup and requirements | Complete | Create an isolated environment and verify the tools. |
-| 2. Synthetic data | Complete | Generate 50,000 purchase orders and inspect the dataset before preprocessing. |
-| 3. Exploration and preprocessing | Complete; ready for your review | Explore missing values and outliers; prepare only inputs available at the time of prediction. |
-| 4. First ML model | Not started | Train and evaluate a baseline for predicting late orders. Review the results before adding more models. |
-| 5. Remaining model experiments | Not started | Add and evaluate models one at a time for the four prediction problems. |
-| 6. Compare, visualize and save | Not started | Compare measured results, explain the charts and save trained models. |
+**Original lab:** Phase 1 (setup) is complete. The original flat PO generator and preprocessing are implemented. Those steps do not complete any implementation phase of the revised project.
 
-Stop after Phase 3 and review the prepared data before approving the first model.
+| Revised phase | Status | What you'll learn |
+| --- | --- | --- |
+| 1. Inspect and propose | Awaiting approval | See how the connected entities address the gaps in the flat PO dataset. |
+| 2. Generate relational data | Not started | Produce linked CSV tables from a fixed seed. |
+| 3. Validate and document data | Not started | Check dates, quantities and keys; read the data dictionary. |
+| 4. Build baseline and snapshots | Not started | Estimate inbound volumes without counting the same cases twice. |
+| 5. Prepare model inputs | Not started | Create PO and DC features from only what was known at each cutoff. |
+| 6. Train and compare PO models | Not started | Predict delay, days late, received cases and transit time. |
+| 7. Train and compare DC models | Not started | Forecast daily inbound cases by DC and category and compare to the baseline. |
+| 8. Evaluate and report | Not started | Measure errors on held-out data and explain the charts. |
+
+Review the [revised architecture proposal](docs/revised_data_architecture.md#revised-phases-and-decisions-to-review) before approving the Phase 2 relational generator.

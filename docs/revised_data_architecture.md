@@ -1,0 +1,185 @@
+# Revised inbound data architecture — approval draft
+
+This is the **revised Phase 1 proposal**, not a schema migration or a new forecast. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
+
+## What the lab does today
+
+The checkout contains the original setup, generator and preprocessing code, plus two exploration/feature notebooks. No CSV was present in the checkout; generated files are ignored by Git. Running the existing generator in a temporary folder produced `synthetic_purchase_orders.csv`: **50,000 rows, 29 columns, 24 suppliers, 3 DCs and 5 categories**. Each row stands for one PO with one tracked shipment and one final receiving outcome. The POs are created in 2022–2024. The generator models seasonality, route and carrier delays, partial shipments, shortages and missing feed values.
+
+- **Order:** `po_number`, `po_creation_date`, `product_category`, `destination_dc`, `ordered_cases`, `expected_delivery_date`, `planned_lead_time_days`.
+- **Supplier:** `supplier_id`, `supplier_country`, `supplier_reliability_score`, `supplier_historical_avg_delay_days`, `supplier_historical_fill_rate`, `supplier_partial_delivery_frequency`, `supplier_lead_time_variability_days`, `confirmed_cases`. These supplier statistics are drawn from fictional starting profiles rather than calculated from transactions.
+- **Shipment:** `shipment_id`, `dispatch_date`, `transport_mode`, `carrier_id`, `origin_country`, `destination_country`, `distance_km`, `carrier_historical_delay_days`, `shipped_cases`.
+- **Outcome:** `actual_arrival_date`, `actual_received_cases`, `actual_transit_duration_days`, `delay_days`, `is_delayed`.
+
+`clean_data.py` checks the flat schema, flags outliers and fills gaps for exploration. `feature_engineering.py` separates PO creation, confirmation and dispatch inputs, defines the four targets, prepares preprocessors and implements a chronological train/test split. Reuse these ideas, the supplier/route patterns and the reproducible seed. Contrary to the attachment's starting assumption, the model and evaluation modules are still docstring stubs; there are **no trained models, predictions or evaluation scores** in this checkout.
+
+The flat design cannot represent multi-line POs, separate acknowledgements, missing or multiple ASNs (shipment notices), multiple receipts, unconverted plans, or what was known on a past day. It also lacks planners, MABD and fiscal alignment, dock schedules, receiving capacity, and forecast/exception tracking. The revision separates these records instead of adding more columns to the old CSV.
+
+## Proposed CSV tables and keys
+
+A **row grain** says what one row represents. A **primary key (PK)** identifies that row. A **foreign key (FK)** points to a row in another table. In the table below, `?` means a link can be missing for a valid business reason. The counts are planning estimates, not generated results. The names in the fields column follow the Meta Model; additions for linking and tracking availability are described below.
+
+| # | Entity / CSV stem | One row and approximate count | Primary key | Foreign keys and other fields |
+| --- | --- | --- | --- | --- |
+| 1 | Planner / Buyer — `planners` | One planner; ~8 | `planner_id` | `category_ownership` through `planner_categories` if a planner owns more than one category. |
+| 2 | Replenishment Plan — `replenishment_plans` | One planner's plan for a DC, category and planning date; ~2,000 | `plan_id` | `dc_id`, `category_id`, `planner_id`, `planning_date` → calendar; `planned_cases`. |
+| 3 | Inbound Plan (MABD) — `inbound_plans` | One daily baseline per DC and category; ~22,000 for a year at full coverage | `mabd_id` | `dc_id`, `category_id`, `mabd` → calendar; `planned_cases`, `fiscal_week` from calendar. Unique DC/category/`mabd`; preserve **MABD** as named. |
+| 4 | Planned Arrival (No PO) — `planned_arrivals` | One planned lot, including its history after partial or full conversion to a PO; ~2,500 | `planned_arrival_id` | `dc_id`, `category_id`, `planned_arrival_date` → calendar, `plan_id`?; `planned_cases`. |
+| 5 | Supplier Master — `suppliers` | One fictional supplier; ~24 | `supplier_id` | `supplier_name`, `supplier_country`, `supplier_reliability`, `historical_on_time_percentage`, `historical_fill_rate`, `historical_asn_percentage`. Historical values come from performance periods, never a full-data estimate for past snapshots. |
+| 6 | Purchase Order — `purchase_orders` | One PO header; ~7,500 | `po_id` | `supplier_id`, `planner_id`, `po_creation_date` → calendar. |
+| 7 | Purchase Order Line — `purchase_order_lines` | One SKU line on a PO delivered to one DC; ~12,000 | `po_line_id` | `po_id`, `sku_id`, `category_id`, `dc_id`, `due_date` → calendar, `mabd_id`?; `ordered_cases`. |
+| 8 | Supplier Acknowledgement — `supplier_acknowledgements` | One acknowledgement event for a line, including revisions where applicable; ~9,000 | `acknowledgement_id` | `po_line_id`, `acknowledgement_date` → calendar; `acknowledged_quantity`, `revised_sta` (supplier-provided date; see decisions below). |
+| 9 | Carrier Master — `carriers` | One carrier; ~12 | `carrier_id` | `carrier_name`, `carrier_type`. |
+| 10 | ASN (EDI 856) — `asns` | One reported shipment portion for one PO line; ~8,500 | `asn_id` | `po_line_id`, `carrier_id`, `shipment_date` and `eta` → calendar (date component); `shipped_cases`; reuse route/distance where known. |
+| 11 | Dock Appointment — `dock_appointments` | One booking or rebooking event for a slot; ~2,000 | `appointment_id` | `dc_id`, `carrier_id`, `door_id`, `appointment_date` → calendar, `replaces_appointment_id`? → appointments; `slot_time`, `appointment_status`. |
+| 12 | Inbound Forecast — `inbound_forecasts` | One DC × forecast date × category × snapshot; ~24,000 for 100 target days and four snapshots per day, more with additional snapshots | `forecast_id` | `dc_id`, `category_id`, `forecast_date` → calendar, `snapshot_id`; `forecast_created_at`, `forecast_cases`, `confirmed_percentage`, `run_rate`, `forecast_horizon`. |
+| 13 | LY Actual — `ly_actuals` | One DC/category per aligned prior-year fiscal day; up to ~22,000 per comparison year at full coverage | `ly_actual_id` | `dc_id`, `category_id`, `prior_year_calendar_date` → calendar; `fiscal_year`, `fiscal_week`, `day_of_week`, `received_cases`. |
+| 14 | Fiscal Calendar and Holidays — `fiscal_calendar` | One date covering warm-up, history and future planning; ~1,100 dates | `calendar_date` | No required FK; `fiscal_week`, `fiscal_period`, `fiscal_year`, `day_of_week`, `holiday_flag`, `holiday_name`. |
+| 15 | DC Master — `distribution_centres` | One facility; ~5 | `dc_id` | `dc_name`, `location`. |
+| 16 | DC Door — `dc_doors` | One dock door; ~40 | `door_id` | `dc_id`; `door_type`. |
+| 17 | DC Chamber — `dc_chambers` | One chamber within a DC; ~15 | `chamber_id` | `dc_id`; `chamber_name`, `chamber_capacity`. |
+| 18 | DC Capacity — `dc_capacity` | One daily capacity record per DC (latest version known at snapshot time); ~2,000 daily records plus revisions | `capacity_id` | `dc_id`, `capacity_date` → calendar; `cases_per_day`, `available_doors`, `chamber_limits` via `dc_chamber_limits`. |
+| 19 | Goods Receipt (GRN) — `goods_receipts` | One posted receipt or partial receipt for a PO line at a DC; ~9,000 | `grn_id` | `po_line_id`, `dc_id`, `receipt_date` → calendar, `asn_id`?; `grn_qty`, `actual_arrival_at` when observed, and `posted_at` for availability. |
+| 20 | Supplier Performance — `supplier_performance` | One supplier per closed performance period; ~580 for 24 suppliers over 24 months | `supplier_performance_id` | `supplier_id`; `performance_period`, `on_time_percentage`, `fill_rate`, `asn_percentage`, availability timestamp. |
+| 21 | Capacity Breach — `capacity_breaches` | One breach per DC/date/snapshot and impacted capacity scope (facility or chamber); derived, initially tens to hundreds | `exception_id` | `dc_id`, `exception_date` → calendar, `snapshot_id`, `capacity_id`, `chamber_id`?; `forecast_cases`, `available_capacity`, `excess_cases`, `driving_categories` via `breach_categories`. |
+| 22 | AI Recommendation — `ai_recommendations` | One suggested action for a breach; derived, ~1–3 per breach | `recommendation_id` | `exception_id`, `owner_planner_id`?; `action`, `owner`, `impact`, `status`. Some owners may be operations roles rather than planners. |
+| 23 | Forecast Accuracy — `forecast_accuracy` | One evaluated forecast row and supported lag; derived, at most one per forecast row if each snapshot has one realized lag | `accuracy_id` | `forecast_id`, `dc_id`, `category_id`, `forecast_date` → calendar; `forecast_cases`, `actual_cases`, `lag_days`, `mape`, `wmape`, `mad`, `bias`. |
+
+The **~52,500 core transaction rows** are replenishment plans (2,000), planned arrivals (2,500), PO headers (7,500), PO lines (12,000), acknowledgements (9,000), ASNs (8,500), appointments (2,000), and GRNs (9,000). Reference data, daily planning/availability grids, generated forecasts and derived outputs are not part of that target. Include prior-year actuals and an earlier warm-up period for history, a main historical period for fitting and evaluation, and a future planning window without outcome labels. Adjust volumes once realistic event ratios are checked.
+
+Generate related events from the same seeded flow: vary plan volumes by DC, season and holiday; let supplier profiles affect confirmations, delays, partials and fill; let routes and carrier disruptions affect ETA error; link shipments and receipts to the quantities they came from. Keep some missing notices and rescheduled appointments, and make occasional outliers explicit. Derive posted receipts, historical comparisons and breaches from those linked events or forecasts, not independent random values.
+
+### Supporting tables and rules
+
+- **Reference data:** `categories` (PK `category_id`, 10–15 rows), `skus` (PK `sku_id`, FK `category_id`, ~300–600 rows), and `planner_categories` (PK planner/category pair, both FKs, ~12–20 rows). Use a SKU/category-to-chamber rule per DC so chamber forecasts use the same routing as receipts.
+- **Flow and booking links:** `planned_arrival_po_allocations` (PK `allocation_id`; FKs planned arrival and PO line; allocated cases and when the allocation was known; roughly 1,500 links). It supports split conversion and makes unconverted cases measurable. `appointment_asns` (PK/FKs appointment/ASN pair; roughly 2,000–3,000 links) allows a booking to cover several shipment portions; keep only the current booking for each ASN as of the snapshot when picking a forecast date. Missing ASN means no fabricated shipment notice; GRN can still point to the PO line.
+- **Snapshots and reporting links:** `forecast_snapshots` (PK `snapshot_id`, creation time and stage; hundreds of cutoffs, depending on schedule) identifies an information cutoff. `dc_chamber_limits` (PK/FKs capacity/chamber pair, at most one limit per pair; ~6,000 rows) stores chamber-specific limits. `breach_categories` (PK/FKs exception/category pair; derived) lists contributing categories and their case counts. Include history for volatile data: recording timestamps on events and append-only revisions with stable business identifiers for mutable data (e.g. plans, slots and capacity). Keep first versions available for earlier cutoffs.
+- **Relationships:** a PO line must match its SKU category and its MABD DC/category when linked. A receipt must match its PO line's DC; an ASN link on a receipt must be on that same line. A dock booking's door belongs to its DC. Forecast accuracy copies keys from its forecast, not from a separate join on lag.
+
+The diagrams show the main links; calendar date keys and the supporting links described above are omitted where they would obscure the flow.
+
+```mermaid
+erDiagram
+    PLANNER ||--o{ REPLENISHMENT_PLAN : owns
+    PLANNER ||--o{ PURCHASE_ORDER : raises
+    SUPPLIER ||--o{ PURCHASE_ORDER : supplies
+    SUPPLIER ||--o{ SUPPLIER_PERFORMANCE : has
+    REPLENISHMENT_PLAN o|--o{ PLANNED_ARRIVAL : plans
+    PLANNED_ARRIVAL ||--o{ PLAN_PO_ALLOCATION : converts_through
+    PURCHASE_ORDER_LINE ||--o{ PLAN_PO_ALLOCATION : covers
+    PURCHASE_ORDER ||--|{ PURCHASE_ORDER_LINE : contains
+    INBOUND_PLAN o|--o{ PURCHASE_ORDER_LINE : anchors
+    PURCHASE_ORDER_LINE ||--o{ SUPPLIER_ACKNOWLEDGEMENT : receives
+    PURCHASE_ORDER_LINE ||--o{ ASN : ships_in
+    CARRIER ||--o{ ASN : transports
+    CARRIER ||--o{ DOCK_APPOINTMENT : books
+    ASN ||--o{ APPOINTMENT_ASN : booked_through
+    DOCK_APPOINTMENT ||--o{ APPOINTMENT_ASN : covers
+    PURCHASE_ORDER_LINE ||--o{ GOODS_RECEIPT : received_in
+    ASN o|--o{ GOODS_RECEIPT : matched_to
+```
+
+```mermaid
+erDiagram
+    DC ||--o{ DC_DOOR : has
+    DC ||--o{ DC_CHAMBER : has
+    DC ||--o{ DC_CAPACITY : sets
+    DC_DOOR ||--o{ DOCK_APPOINTMENT : hosts
+    DC ||--o{ GOODS_RECEIPT : posts
+    DC ||--o{ LY_ACTUAL : compares
+    DC ||--o{ INBOUND_FORECAST : receives
+    CATEGORY ||--o{ INBOUND_FORECAST : breaks_down
+    FISCAL_CALENDAR ||--o{ INBOUND_FORECAST : dates
+    FORECAST_SNAPSHOT ||--o{ INBOUND_FORECAST : freezes
+    FORECAST_SNAPSHOT ||--o{ CAPACITY_BREACH : flags
+    DC_CAPACITY ||--o{ CAPACITY_BREACH : limits
+    CAPACITY_BREACH ||--o{ AI_RECOMMENDATION : suggests
+    INBOUND_FORECAST ||--o{ FORECAST_ACCURACY : evaluated_as
+```
+
+## Baseline: count each case once
+
+Build the rule-based forecast separately from ML. Use a case at its **furthest stage known as of the snapshot**. Keep a case ledger before aggregating volumes; joining a PO line directly to multiple ASNs, appointments and GRNs can multiply rows.
+
+1. **Unconverted plan:** Include the planned cases not allocated to POs at the cutoff, on their planned arrival date. Reduce this balance only by conversions already visible. MABD and replenishment totals are comparison or adjustment inputs, not extra inbound cases.
+2. **Open PO:** For each line, allocate shipped portions first, then any acknowledged but unshipped quantity, then any residual order quantity that is still open and has not been cancelled or explicitly short-closed. Use only the latest eligible acknowledgement, not the sum of all revisions. Apply known receipts against a matching shipment or reconcile them at line level when the ASN is missing; reduce the open balance only once. Already received cases never become a future contribution.
+3. **Date and weight:** Use the active appointment for the linked shipment when known, otherwise the current ASN ETA, the acknowledged schedule (translate a ship date into an arrival estimate), then the original due date. Use reliability, historical fill, historical receipts/run rate and known calendar effects to estimate uncertain quantities or date shifts. Fix a transparent fallback for missing data and never shift a portion to two dates. Keep direct quantities and adjustments visible for debugging.
+4. **Aggregate and check capacity:** Sum estimated portions by DC, target date and category within a snapshot. For example, define confirmed percentage as the share of estimated cases supported by an acknowledgement or shipment, counted once; store the past-receipt run rate separately and express the horizon in days. Sum mutually exclusive category volumes for a facility, or map eligible portions to their chamber and compare to the corresponding limit. Excess is `max(0, forecast_cases - available_capacity)`. Suggest rule-based actions (re-phase an appointment, chase an acknowledgement or ASN, review a driving category, rebook a slot); no separate ML model is required for these recommendations.
+
+**Example:** 1,000 ordered, 900 acknowledged and 700 shipped is **not 2,600 cases**. With no receipts, that is 700 shipped + 200 acknowledged but unshipped + up to 100 still open and unconfirmed. If the historical estimate is that half the unconfirmed balance arrives, forecast 950 cases across the relevant dates before other adjustments. If the supplier short-closed the last 100, that bucket is zero. If the 1,000 came from a 1,200-case plan, only the 200 unconverted planned cases are an additional contribution. If 300 of the shipped cases have already been received, only 400 of that 700 are still inbound.
+
+## Snapshots and leakage prevention
+
+A snapshot is like a saved view of what the planner **could see at a particular time**. For example, a Monday morning forecast cannot use an ASN uploaded on Monday afternoon, even if the supplier says the truck left Sunday.
+
+| Stage | Inputs newly allowed, if recorded by the cutoff |
+| --- | --- |
+| 1. Planning | Replenishment/MABD plan, unconverted arrivals, open POs, closed supplier performance periods, prior receipt history, calendar and known holidays. |
+| 2. Supplier confirmation | Acknowledged quantities and revised supplier dates, plus Stage 1 inputs. |
+| 3. Shipment | ASN, shipped cases, ETA, carrier and known route details, plus earlier inputs. |
+| 4. Dock scheduling | Current booking and rescheduling history, door availability and relevant facility/chamber capacity, plus earlier inputs. |
+
+- Use event dates **and** recording timestamps. Select versions available by the cutoff; actual events cannot be features before they occurred. A future booking date is allowed if the booking was already recorded. An estimated ETA is not an actual arrival.
+- Never feed the actual GRN cases or arrival dates of the forecasted outcome back into its inputs. Past closed, posted receipts can support historical features; operational depletion may use previously posted receipts for a different date than the target. Benchmark full-day forecasts at cutoffs before the target day so target-day receipts cannot leak in.
+- Calculate supplier and carrier history from transactions known and completed before the snapshot, with fallbacks for sparse history. For example, compute supplier on-time rate over eligible completed lines, fill rate as received/ordered, and ASN coverage over eligible completed shipments; document denominators in Phase 3. Use generation profiles to create behavior, not as substitutes for observed performance.
+- Split chronologically into train, validation and test. Keep snapshots for the same DC/date/category and repeated views of the same PO line or shipment together. Require training targets to have matured by the training cutoff; leave a buffer or exclude boundary rows with overlapping label windows. Fit imputers/encoders on training data only and compare models on the same held-out cutoffs and horizons.
+
+## ML tasks and evaluation
+
+A PO-level prediction helps manage a supplier order or shipment. A DC-level prediction helps staff a receiving site and reserve capacity across many orders and unconverted plans. Keep those datasets and metrics separate.
+
+| Task | Target and row grain | Inputs and earliest availability | Why useful |
+| --- | --- | --- | --- |
+| PO delay classification | Late (0/1) at PO line grain; compare first physical arrival to original line due date. Keep unobserved arrivals unlabeled and report coverage. | Ordered cases, due date, DC, category, planner and prior supplier stats at PO creation. | Flag orders for follow-up. |
+| PO delay days regression | Nonnegative days from original due date to first physical arrival, one closed PO line; zero for early/on-time. | Same PO creation inputs. | Decide how much lead time to allow. |
+| PO received quantity | Sum of posted GRN cases over a completed line, one PO line. | PO creation inputs plus acknowledged cases/revised date when recorded; keep missing-ack features explicit if comparing a creation fallback. | Estimate how much stock will actually reach the DC. |
+| PO shipment ETA / transit | Actual transit days from dispatch to physical arrival for a matched shipment portion; add predicted days to dispatch to estimate ETA. | Dispatch date, shipped cases, route, carrier and prior stats when shipment/ASN is visible. Use a matched arrival event for the label, not ETA or posting date; skip unavailable matches and report coverage. | Schedule labour and slots around shipment arrival. |
+| DC inbound cases | Actual posted GRN case sum by DC × target date × category, paired to one pre-target snapshot per feature row. | Stage-specific baseline portions, supplier history, lagged receipts, calendar and known carrier/dock/capacity details. | Plan staffing and spot potential DC or chamber overloads. |
+
+For the DC task, compare the rule baseline with Linear Regression, Random Forest, HistGradientBoosting, CatBoost and XGBoost if appropriate. Report MAE, RMSE, R², WMAPE and signed forecast bias (positive means overforecast). WMAPE divides the sum of absolute errors by total actual cases; don't compute it if that total is zero. For PO classification keep precision, recall, F1, confusion matrix and ROC-AUC where defined; accuracy alone can look good if most orders are on time, even when the model misses most late orders. Keep MAE, RMSE and R² for PO regression.
+
+For Forecast Accuracy, match the snapshot's DC, category and target date to the posted GRN totals. Lag is the number of days between snapshot and target date in the DC calendar. Report 1- and 7-day results separately only where matching forecasts and closed actual periods exist. Count no-receipt days as zero only when coverage is known; never treat unknown/future outcomes as zero. For a single row, expose absolute deviation and signed error; report MAD (mean absolute deviation), MAPE (omit zero actuals and show coverage), WMAPE and bias over the corresponding group without double-counting snapshots. For LY Actual, use fiscal year/week/day of week together rather than subtracting 365 days; define a week-53 fallback before evaluation. No evaluation scores are part of this proposal.
+
+## Where the changes will go after approval
+
+| Existing path to adapt | Proposed change |
+| --- | --- |
+| `src/data_generation/generate_data.py` and `src/utils/config.py` | Extend the existing generator entry point and shared settings; keep the seed, patterns and reusable sampling code. Write separate source CSVs into `data/raw/` instead of maintaining a competing flat generator. |
+| `src/preprocessing/clean_data.py`, `src/preprocessing/feature_engineering.py` | Adapt the existing validation and feature entry points to relational joins, as-of features, and chronological three-way splits. Write PO and DC feature views to `data/processed/` rather than treating the old flat files as inputs. |
+| `notebooks/01_data_exploration.ipynb`, `02_feature_engineering.ipynb`, `03_model_experiments.ipynb` | Teach keys, event flow and coverage, then snapshots and leakage checks, then held-out model comparisons. |
+| `src/models/`, `src/evaluation/`, `src/visualization/charts.py` | Fill the existing four PO model stubs and shared metric/comparison/chart stubs. Add one DC model entry point, `src/models/inbound_cases_forecast.py`. |
+| `tests/test_generate_data.py`, `tests/test_preprocessing.py` | Extend the existing tests for the new relationships and features. |
+
+New `src/forecasting/baseline.py` would build the as-of baseline and snapshots (Phase 4) without depending on fitted models. Put generated snapshot, forecast, breach, recommendation and accuracy CSVs under `data/processed/` as their phases deliver them. Put learned models and metrics under `artifacts/`, and charts and the data-quality report under `reports/`. Phase 3 would add `docs/data_dictionary.md` with column definitions/types, row grain, nullability, and PKs/FKs for every CSV. None of those future paths or outputs is implemented here.
+
+## Validation plan before training
+
+1. **Keys and relationships:** Check non-null, unique PKs and resolvable FKs (where required); check that every PO has lines and that SKU/category, DC/door, ASN/line and receipt/line/DC agree. Test partial shipments and several GRNs on the same line with no row multiplication.
+2. **Dates and quantities:** Validate calendar coverage, time zones and ordering (PO → acknowledgement if present → shipment → arrival → GRN posting). Allow missing notices, no acknowledgement, genuine partial deliveries, explicitly flagged overship exceptions and plausible outliers; don't silently clamp or drop them. Reject negative counts and unexpected overages; compare cumulative receipts against the relevant known shipment quantities, without assuming zero shipped when an ASN is missing.
+3. **Forecast and capacity:** Assert one row per DC/date/category/snapshot, reconcile forecast totals to the contributing portions, and test a no-PO plan, partial conversion, split shipment, cancellation, rescheduled dock slot and the 1,000/900/700 example. Reconcile facility and chamber loads, excess cases and driving categories to the capacity version visible at the cutoff.
+4. **Actuals and leakage:** Check accuracy joins, fiscal alignment, lag coverage, zero vs unknown actuals and nonoverlapping splits. Add a test that inserts a future acknowledgement, ASN, GRN or capacity revision and proves the earlier forecast is unchanged. Ensure no outcome columns or future performance stats become model inputs.
+5. **Report:** Write checked row counts, missingness, failed rules, intentional exceptions and examples to a data-quality report. Block training for structural failures or leakage.
+
+## Revised phases and decisions to review
+
+| Phase | Work | Status |
+| --- | --- | --- |
+| 1 | Inspect the existing dataset and propose the revised architecture. | Proposal awaiting approval |
+| 2 | Implement the relational generator and produce entity CSVs. | Not started |
+| 3 | Validate the data and write the data dictionary. | Not started |
+| 4 | Build the rule-based baseline and forecast snapshots. | Not started |
+| 5 | Prepare PO and DC model features and splits. | Not started |
+| 6 | Train and compare the four PO-level tasks. | Not started |
+| 7 | Train and compare the DC-level models against the baseline. | Not started |
+| 8 | Evaluate all models and generate charts and reports. | Not started |
+
+Proposed defaults to confirm: treat `revised_sta` as a supplier-provided **ship** date unless the source defines it as an arrival date; use first physical arrival for PO-line lateness and the GRN business receipt date for DC daily actuals; model no-PO plans as forecastable before conversion but require a linked PO line when a GRN is later posted (direct no-PO receipts would need an approved alternate link); keep unconfirmed residual cases only while explicitly open; align fiscal weeks using a supplied or documented synthetic calendar and record the week-53 rule. The proposal uses a fixed set of repeatable stage cutoffs and 1-/7-day horizons where feasible; approve or adjust the cutoff schedule and capacity rules before implementing the affected phases.
+
+To verify the existing lab from the project root in PowerShell after following the [Windows setup](../README.md#phase-1-set-up-on-windows):
+
+```powershell
+python main.py
+python -m unittest discover -s tests
+```
+
+These commands verify the existing environment and tests, not the proposed design. Pause after each revised phase to explain the files and commands, show actual test output, and wait for approval before starting the next phase.
