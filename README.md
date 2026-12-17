@@ -2,7 +2,7 @@
 
 InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. The original lab prepares fictional purchase orders (POs) for four prediction tasks: late or on time, days late, cases received, and transit duration. The revised goal adds a central forecast: **how many cases will arrive at each distribution centre (DC), on each day, for each product category, based on information known at the time of the forecast**.
 
-**Status: revised Phase 6 — four PO-level models are ready to train and test locally.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings. DC-level forecasting still uses the Phase 4 rule baseline.
+**Status: revised Phase 7 — PO and DC models are ready to train and test locally.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings.
 
 ## What the revised lab will represent
 
@@ -195,6 +195,26 @@ Each trainer writes a `*_comparison.csv` and `*_feature_importance.csv` to `arti
 
 Feature importance measures how much a tree model's validation score drops when a column is shuffled. It tells you what the model relied on, not what caused an outcome.
 
+## Revised Phase 7: Forecast posted DC volume with ML
+
+After running the source generator, Phase 4 baseline and Phase 5 feature export, run these commands from the project root in PowerShell:
+
+```powershell
+python -m src.validation.validate_data --features-dir
+python -m src.models.dc_inbound_forecast
+python -m src.models.predict --task dc_inbound_forecaster --n 5
+```
+
+The prediction command shows the **ML prediction, the Phase 4 rule forecast, and the actual posted cases** for the same held-out rows. Each row represents one DC × date × category × snapshot. The stage matters because a planning view has fewer facts than a shipment or dock view. The horizon matters because a forecast made seven days out has less recent information than one made the day before. Training uses only the Phase 5 feature allowlist and the original chronological splits; the rule forecast itself is a feature. No posted target-day receipts or actual arrival dates are model inputs.
+
+The trainer fits Linear Regression, Random Forest, HistGradientBoosting, CatBoost and XGBoost on train rows, picks the best **validation MAE** among the ML candidates, clips negative volume predictions to zero, and then compares them with the **unchanged rule on the identical test rows**. It saves `artifacts/models/dc_inbound_forecaster.joblib` plus `dc_inbound_forecaster_comparison.csv`, `dc_inbound_forecaster_breakdown.csv`, and `dc_inbound_forecaster_feature_importance.csv` under `artifacts/evaluation_results/`.
+
+- **MAE** is the average absolute miss in cases per forecast row. **WMAPE** is total absolute misses divided by total actual cases; the CSV stores a ratio. Either can improve without making the model useful on busy days.
+- A covered day with **zero posted cases is a real zero**, not missing data. Report all rows to count false volume on those days, and nonzero-only rows separately to see how often the model under- or overforecasts actual arrivals. The breakdown includes both populations by stage, horizon, and stage × horizon. A percentage error is undefined when the group has no actual volume.
+- **Total signed bias** adds predicted minus actual cases over scored snapshot rows. Opposite errors can cancel, so check it alongside WMAPE and MAE. An overall result scores multiple snapshots of each outcome; it is not the total amount received by the warehouse. For an operational view, use one stage and horizon at a time.
+
+In the seeded run, CatBoost won among the ML candidates on validation, but **the rule won on test MAE and WMAPE**: 108.70 cases and 137.82% versus CatBoost's 117.14 cases and 148.52%. CatBoost reduced RMSE (241.69 vs. 312.92), but forecast about 22,653 more cases than the rule on rows with no receipts. Only 248 of 1,440 test snapshot rows had any receipts. Keep the rule as the reference; a lower RMSE alone isn't enough to replace it.
+
 ## Where things live
 
 | Folder | Role |
@@ -205,7 +225,7 @@ Feature importance measures how much a tree model's validation score drops when 
 | `src/data_generation/` | Produces fictional orders and shipments. |
 | `src/forecasting/` | Allocates visible cases, creates snapshots, checks capacity and scores the baseline. |
 | `src/preprocessing/` | Typed relational loading and chronological feature/target exports. |
-| `src/models/` | Trains and compares PO candidates, and loads saved models for inference. |
+| `src/models/` | Trains and compares PO and DC candidates, and loads saved models for inference. |
 | `src/evaluation/` | Measures and compares how well the predictions work. |
 | `src/visualization/` | Turns results and errors into charts. |
 | `src/utils/` | Holds settings shared across the lab. |
@@ -265,8 +285,8 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 | 3. Validate and document data | Complete, approved | Check dates, quantities and keys; read the data dictionary. |
 | 4. Build baseline and snapshots | Complete, approved | Estimate inbound volumes without counting the same cases twice. |
 | 5. Prepare model inputs | Complete, approved | Create PO and DC features from only what was known at each cutoff. |
-| 6. Train and compare PO models | Complete; ready for review | Predict delay, days late, received cases and transit time. |
-| 7. Train and compare DC models | Not started | Forecast daily inbound cases by DC and category and compare to the baseline. |
+| 6. Train and compare PO models | Complete, approved | Predict delay, days late, received cases and transit time. |
+| 7. Train and compare DC models | Complete; ready for review | Forecast daily inbound cases by DC and category and compare to the baseline. |
 | 8. Evaluate and report | Not started | Measure errors on held-out data and explain the charts. |
 
-Review the four PO model results before approving Phase 7.
+Review the DC model and rule comparison before approving Phase 8.

@@ -6,7 +6,7 @@ from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_err
 
 def regression_scores(actual, prediction, *, case_volume=False):
     scores = dict(mae=mean_absolute_error(actual, prediction), rmse=root_mean_squared_error(actual, prediction),
-                  r2=r2_score(actual, prediction))
+                  r2=r2_score(actual, prediction) if len(actual) > 1 else np.nan)
     if case_volume:
         errors = np.asarray(prediction) - np.asarray(actual)
         total = np.asarray(actual).sum()

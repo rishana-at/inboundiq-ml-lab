@@ -1,6 +1,6 @@
 # Revised inbound data architecture
 
-This is the approved architecture. Phases 2 and 3 implement and validate the linked data sources; Phase 4 implements the rule baseline, Phase 5 exports model inputs, and Phase 6 trains PO models. DC model training remains for Phase 7. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
+This is the approved architecture. Phases 2 and 3 implement and validate the linked data sources, Phase 4 implements the rule baseline, Phase 5 exports model inputs, and Phases 6 and 7 train PO and DC models. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
 
 ## What the original lab did
 
@@ -165,7 +165,7 @@ Each `ml_*.csv` contains only labeled rows. An unobserved first arrival is not t
 
 The splitter puts roughly 60%/20%/20% of the distinct cohort dates into train, validation and test before exclusions. PO rows share a cohort with the whole PO, based on creation day; DC snapshots share a cohort with all rows for their target day. Before the next split's first prediction, both the current group's last prediction and its last label must be available; otherwise the entire group is excluded. The resulting row percentages need not be exactly 60/20/20. `TASKS` in `src/preprocessing/feature_engineering.py` is the column allowlist. The validator checks feature visibility, label timing, group isolation, split ordering, and reconciliation to the as-of inputs. Nothing is imputed, encoded, scaled or trained in Phase 5.
 
-For the DC task, compare the rule baseline with Linear Regression, Random Forest, HistGradientBoosting, CatBoost and XGBoost if appropriate. Report MAE, RMSE, R², WMAPE and signed forecast bias (positive means overforecast). WMAPE divides the sum of absolute errors by total actual cases; don't compute it if that total is zero. For PO classification keep precision, recall, F1, confusion matrix and ROC-AUC where defined; accuracy alone can look good if most orders are on time, even when the model misses most late orders. Keep MAE, RMSE and R² for PO regression.
+Phase 7 compares the unchanged rule forecast with Linear Regression, Random Forest, HistGradientBoosting, CatBoost and XGBoost on identical Phase 5 test rows. It selects the ML model by validation MAE only, using the Phase 5 allowlist, including the as-of rule estimate as an input. The comparison reports MAE, RMSE, R², WMAPE and total signed forecast bias (positive means overforecast), plus separate stage/horizon and positive-outcome slices. WMAPE divides the sum of absolute errors by total actual cases; it is undefined when that total is zero. For PO classification keep precision, recall, F1, confusion matrix and ROC-AUC where defined; accuracy alone can look good if most orders are on time, even when the model misses most late orders. Keep MAE, RMSE and R² for PO regression.
 
 For Forecast Accuracy, match the snapshot's DC, category and target date to the posted GRN totals. Lag is the number of days between snapshot and target date in the DC calendar. Report 1- and 7-day results separately only where matching forecasts and closed actual periods exist. Count no-receipt days as zero only when coverage is known; never treat unknown/future outcomes as zero. For a single row, expose absolute deviation and signed error; report MAD (mean absolute deviation), MAPE (omit zero actuals and show coverage), WMAPE and bias over the corresponding group without double-counting snapshots. For LY Actual, use fiscal year/week/day of week together rather than subtracting 365 days; define a week-53 fallback before evaluation.
 
@@ -216,8 +216,8 @@ Phase 3 writes the data-quality report under `reports/`. Phase 4 uses `src/forec
 | 3 | Validate the data and write the data dictionary. | Complete; ready for review |
 | 4 | Build the rule-based baseline and forecast snapshots. | Complete; ready for review |
 | 5 | Prepare PO and DC model features and splits. | Complete; approved |
-| 6 | Train and compare the four PO-level tasks. | Complete; ready for review |
-| 7 | Train and compare the DC-level models against the baseline. | Not started |
+| 6 | Train and compare the four PO-level tasks. | Complete; approved |
+| 7 | Train and compare the DC-level models against the baseline. | Complete; ready for review |
 | 8 | Evaluate all models and generate charts and reports. | Not started |
 
 The Meta Model confirms that `revised_sta` is the **supplier-confirmed ship date**, not an arrival date. Three other approved design defaults:

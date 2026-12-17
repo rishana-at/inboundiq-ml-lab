@@ -1,4 +1,4 @@
-"""Load a trusted saved PO model and show predictions for held-out examples."""
+"""Load a trusted saved model and show predictions for held-out examples."""
 
 import argparse
 from pathlib import Path
@@ -23,7 +23,10 @@ def predict_examples(artifact_name, data_dir, models_dir, n):
     if test.empty:
         raise ValueError("No held-out test examples found.")
     values, probability = predict_values(bundle["model"], test[list(task.features)], run.classification)
-    sample = test[list(task.keys) + [task.target]].rename(columns={task.target: "actual"})
+    context = ["stage", "forecast_horizon", "forecast_cases"] if run.dataset == "dc_inbound" else []
+    sample = test[list(task.keys) + context + [task.target]].rename(
+        columns={task.target: "actual", "forecast_cases": "rule_baseline"},
+    )
     sample["predicted"] = values
     if probability is not None:
         sample["probability_late"] = probability
@@ -42,7 +45,7 @@ def main(argv=None):
     try:
         algorithm, target, sample = predict_examples(args.task, args.data_dir, args.models_dir, args.n)
     except (OSError, ValueError) as error:
-        parser.exit(1, f"{error}\nPrepare Phase 5 data and train the requested PO model first.\n")
+        parser.exit(1, f"{error}\nPrepare Phase 5 data and train the requested model first.\n")
     print(f"{args.task} ({algorithm}) — held-out test rows, target: {target}")
     print(sample.to_string(index=False, float_format=lambda value: f"{value:.3f}"))
 

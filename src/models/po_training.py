@@ -1,4 +1,4 @@
-"""Train PO candidates on the Phase 5 splits and save validation-selected pipelines."""
+"""Fit model candidates on the Phase 5 splits and save validation-selected pipelines."""
 
 import argparse
 from dataclasses import dataclass
@@ -25,7 +25,7 @@ from src.preprocessing.feature_engineering import SPLITS, TASKS
 from src.utils.config import EVALUATION_RESULTS_DIR, MODELS_DIR, PROCESSED_DATA_DIR, RANDOM_SEED
 
 CATEGORICAL = {"supplier_id", "supplier_country", "planner_id", "dc_id", "category_id", "sku_id",
-               "carrier_id", "carrier_type"}
+               "carrier_id", "carrier_type", "stage"}
 MISSING = "__missing__"
 THREADS = 2
 
@@ -45,6 +45,7 @@ RUNS = {
     "delay_regressor": Run("delay_regression", ("RandomForest", "CatBoost", "XGBoost", "HistGradientBoosting")),
     "quantity_regressor": Run("quantity_prediction", ("LinearRegression", "RandomForest", "CatBoost", "XGBoost")),
     "eta_regressor": Run("eta_prediction", ("LinearRegression", "RandomForest", "HistGradientBoosting", "CatBoost", "XGBoost")),
+    "dc_inbound_forecaster": Run("dc_inbound", ("LinearRegression", "RandomForest", "HistGradientBoosting", "CatBoost", "XGBoost")),
 }
 
 
@@ -64,7 +65,7 @@ def split_examples(frame, run):
     if set(frame.split) != set(SPLITS) or frame[task.target].isna().any():
         raise ValueError("Expected train, validation and test rows with observed labels.")
     if frame[task.group].isna().any() or frame.groupby(task.group).split.nunique().gt(1).any():
-        raise ValueError("A purchase order must belong to exactly one split.")
+        raise ValueError(f"Each {task.group} must belong to exactly one split.")
     frame = frame.copy()
     columns = ["prediction_at", "features_available_at", "label_available_at"]
     for column in columns:
@@ -161,11 +162,9 @@ def importance_rows(model, frame, task, run, name):
     ]
 
 
-def train_and_save(artifact_name, data_dir, models_dir, results_dir):
-    run = RUNS[artifact_name]
+def fit_candidates(run, data):
     task = TASKS[run.dataset]
-    data = split_examples(read_examples(data_dir, run), run)
-    trained, validation, test = {}, {}, {}
+    trained, validation = {}, {}
     importance = []
     with threadpool_limits(limits=THREADS):
         for name in run.candidates:
@@ -175,21 +174,33 @@ def train_and_save(artifact_name, data_dir, models_dir, results_dir):
             validation[name] = predict_scores(model, data["validation"], task, run)
             if name in ("RandomForest", "CatBoost", "XGBoost", "HistGradientBoosting"):
                 importance.extend(importance_rows(model, data["validation"], task, run, name))
-        winner = select_model(validation, run.classification)
-        for name, model in trained.items():
-            test[name] = predict_scores(model, data["test"], task, run)
+    return trained, validation, importance, select_model(validation, run.classification)
 
-    metric = "f1" if run.classification else "mae"
-    table = comparison_table(validation, test, winner, run.candidates[0], metric)
+
+def save_artifacts(artifact_name, models_dir, results_dir, model, winner, table, importance):
+    run = RUNS[artifact_name]
+    task = TASKS[run.dataset]
     models_dir.mkdir(parents=True, exist_ok=True)
     results_dir.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"model": trained[winner], "algorithm": winner, "features": task.features,
+    joblib.dump({"model": model, "algorithm": winner, "features": task.features,
                  "classification": run.classification, "dataset": run.dataset},
                 models_dir / f"{artifact_name}.joblib", compress=3)
     table.to_csv(results_dir / f"{artifact_name}_comparison.csv", index=False)
     pd.DataFrame(importance).sort_values(["model", "importance_mean"], ascending=[True, False]).to_csv(
         results_dir / f"{artifact_name}_feature_importance.csv", index=False,
     )
+
+
+def train_and_save(artifact_name, data_dir, models_dir, results_dir):
+    run = RUNS[artifact_name]
+    task = TASKS[run.dataset]
+    data = split_examples(read_examples(data_dir, run), run)
+    trained, validation, importance, winner = fit_candidates(run, data)
+    with threadpool_limits(limits=THREADS):
+        test = {name: predict_scores(model, data["test"], task, run) for name, model in trained.items()}
+    metric = "f1" if run.classification else "mae"
+    table = comparison_table(validation, test, winner, run.candidates[0], metric)
+    save_artifacts(artifact_name, models_dir, results_dir, trained[winner], winner, table, importance)
     print("Rows: " + ", ".join(f"{key}={len(value):,}" for key, value in data.items()))
     print(table.to_string(index=False, float_format=lambda value: f"{value:.4f}"))
     print(f"Saved {winner} (selected by validation {metric}) as {artifact_name}.joblib.")
