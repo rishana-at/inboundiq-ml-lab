@@ -2,14 +2,16 @@
 
 InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. The original lab prepares fictional purchase orders (POs) for four prediction tasks: late or on time, days late, cases received, and transit duration. The revised goal adds a central forecast: **how many cases will arrive at each distribution centre (DC), on each day, for each product category, based on information known at the time of the forecast**.
 
-**Status: revised Phase 1 — architecture proposal awaiting approval.** The original generator and preprocessing still work with the flat PO dataset. No relational generator, inbound forecast, trained model or evaluation score exists yet. See the [revised data architecture](docs/revised_data_architecture.md) for the proposed tables, relationships, forecast logic and design decisions to review.
+**Status: revised Phase 1 — architecture approved.** The original generator and preprocessing still work with the flat PO dataset. No relational generator, inbound forecast, trained model or evaluation score exists yet. See the [revised data architecture](docs/revised_data_architecture.md) for the approved tables, relationships and proposed forecast logic.
 
 ## What the revised lab will represent
 
 - **Planning:** planners and buyers, replenishment plans, the daily MABD plan, and planned arrivals that do not yet have a PO.
-- **Order to receipt:** supplier records, multi-line POs, supplier acknowledgements, ASN shipment notices, carriers and dock appointments, through to partial goods receipts (GRNs) and measured supplier performance.
-- **DC operations and history:** doors, chambers and receiving capacity, plus prior-year receipts aligned by fiscal calendar and holidays.
-- **Forecast outputs:** forecasts as of planning, confirmation, shipment and dock scheduling; capacity breaches, rule-based recommendations, and accuracy against posted receipts. Ordered, acknowledged and shipped cases are stages of the same flow, so the forecast must not simply add them together.
+- **Order to receipt:** supplier records, multi-line POs, and acknowledgements that confirm a quantity and ship date (`revised_sta`). Suppliers choose the carrier for each shipment reported in an ASN, and dock appointments schedule its arrival. Partial goods receipts (GRNs) record what the DC actually received.
+- **DC operations and history:** doors, chambers and receiving capacity, plus prior-year receipts aligned by fiscal calendar and holidays. GRNs update the daily WMS inventory snapshot by DC and SKU. That snapshot is for reporting, not a forecast input.
+- **Forecast outputs and feedback:** forecasts as of planning, confirmation, shipment and dock scheduling; capacity breaches, rule-based recommendations, and accuracy against posted receipts. Supplier performance weights confidence in open and acknowledged cases, and past accuracy can correct forecast bias. Both use only history available before the snapshot cutoff. Accepted dock recommendations create a replacement booking; suggestions alone do not change it.
+
+Ordered, acknowledged and shipped cases are stages of the same flow, so the forecast must not simply add them together. The [three design defaults](docs/revised_data_architecture.md#revised-phases-and-design-defaults) explain which dates count, why a posted receipt links to a PO line in the first dataset, and what happens when last year had no fiscal week 53.
 
 ## Phase 1: Set up on Windows
 
@@ -150,7 +152,7 @@ To review the original pipeline, check unusually long delays and missing values 
 
 The Python files in the future-phase folders are placeholders. Empty output folders contain a `.gitkeep` file so Git includes the folder without including generated results.
 
-### Revised folder plan (after approval)
+### Revised folder plan
 
 | Path | Planned role |
 | --- | --- |
@@ -193,7 +195,7 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 
 | Revised phase | Status | What you'll learn |
 | --- | --- | --- |
-| 1. Inspect and propose | Awaiting approval | See how the connected entities address the gaps in the flat PO dataset. |
+| 1. Inspect and propose | Approved | See how the connected entities address the gaps in the flat PO dataset. |
 | 2. Generate relational data | Not started | Produce linked CSV tables from a fixed seed. |
 | 3. Validate and document data | Not started | Check dates, quantities and keys; read the data dictionary. |
 | 4. Build baseline and snapshots | Not started | Estimate inbound volumes without counting the same cases twice. |
@@ -202,4 +204,4 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 | 7. Train and compare DC models | Not started | Forecast daily inbound cases by DC and category and compare to the baseline. |
 | 8. Evaluate and report | Not started | Measure errors on held-out data and explain the charts. |
 
-Review the [revised architecture proposal](docs/revised_data_architecture.md#revised-phases-and-decisions-to-review) before approving the Phase 2 relational generator.
+The [approved architecture](docs/revised_data_architecture.md#revised-phases-and-design-defaults) guides the Phase 2 relational generator.
