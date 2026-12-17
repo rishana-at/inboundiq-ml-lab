@@ -1,6 +1,6 @@
 # Revised inbound data architecture
 
-This is the approved architecture. Phase 2 implements the linked data sources; forecasting and models are later phases. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
+This is the approved architecture. Phases 2 and 3 implement and validate the linked data sources; forecasting and models are later phases. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
 
 ## What the original lab did
 
@@ -161,12 +161,13 @@ For Forecast Accuracy, match the snapshot's DC, category and target date to the 
 | Existing path to adapt | Proposed change |
 | --- | --- |
 | `src/data_generation/generate_data.py` and `src/utils/config.py` | Phase 2 replaced the flat generator at the existing entry point. It keeps the seed and core simulation patterns and writes linked source CSVs to `data/raw/`. |
+| `src/validation/` and [data dictionary](data_dictionary.md) | Phase 3 validates the source CSVs independently of model preprocessing and documents their actual columns, keys and allowed blanks. |
 | `src/preprocessing/clean_data.py`, `src/preprocessing/feature_engineering.py` | Adapt the existing validation and feature entry points to relational joins, as-of features, and chronological three-way splits. Write PO and DC feature views to `data/processed/` rather than treating the old flat files as inputs. |
 | `notebooks/01_data_exploration.ipynb`, `02_feature_engineering.ipynb`, `03_model_experiments.ipynb` | Teach keys, event flow and coverage, then snapshots and leakage checks, then held-out model comparisons. |
 | `src/models/`, `src/evaluation/`, `src/visualization/charts.py` | Fill the existing four PO model stubs and shared metric/comparison/chart stubs. Add one DC model entry point, `src/models/inbound_cases_forecast.py`. |
 | `tests/test_generate_data.py`, `tests/test_preprocessing.py` | Extend the existing tests for the new relationships and features. |
 
-New `src/forecasting/baseline.py` would build the as-of baseline and snapshots (Phase 4) without depending on fitted models. Put generated snapshot, forecast, breach, recommendation and accuracy CSVs under `data/processed/` as their phases deliver them. Put learned models and metrics under `artifacts/`, and charts and the data-quality report under `reports/`. Phase 3 would add `docs/data_dictionary.md` with column definitions/types, row grain, nullability, and PKs/FKs for every CSV. None of those future paths or outputs is implemented here.
+Phase 3 writes the data-quality report under `reports/`. Phase 4 would add `src/forecasting/baseline.py` to build the as-of baseline and snapshots without depending on fitted models. Put generated snapshot, forecast, breach, recommendation and accuracy CSVs under `data/processed/` as their phases deliver them. Put learned models and metrics under `artifacts/` and charts under `reports/`.
 
 ## Validation plan before training
 
@@ -181,8 +182,8 @@ New `src/forecasting/baseline.py` would build the as-of baseline and snapshots (
 | Phase | Work | Status |
 | --- | --- | --- |
 | 1 | Inspect the existing dataset and propose the revised architecture. | Approved |
-| 2 | Implement the relational generator and produce entity CSVs. | Complete; ready for review |
-| 3 | Validate the data and write the data dictionary. | Not started |
+| 2 | Implement the relational generator and produce entity CSVs. | Complete; approved |
+| 3 | Validate the data and write the data dictionary. | Complete; ready for review |
 | 4 | Build the rule-based baseline and forecast snapshots. | Not started |
 | 5 | Prepare PO and DC model features and splits. | Not started |
 | 6 | Train and compare the four PO-level tasks. | Not started |

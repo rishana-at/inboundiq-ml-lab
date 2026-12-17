@@ -2,7 +2,7 @@
 
 InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. The original lab prepares fictional purchase orders (POs) for four prediction tasks: late or on time, days late, cases received, and transit duration. The revised goal adds a central forecast: **how many cases will arrive at each distribution centre (DC), on each day, for each product category, based on information known at the time of the forecast**.
 
-**Status: revised Phase 2 — linked synthetic data is ready for review.** See the [revised data architecture](docs/revised_data_architecture.md) for the approved tables, relationships and proposed forecast logic. No inbound forecast, trained model or evaluation score exists yet.
+**Status: revised Phase 3 — data validation and dictionary are ready for review.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings. No inbound forecast, trained model or evaluation score exists yet.
 
 ## What the revised lab will represent
 
@@ -76,6 +76,23 @@ The synthetic fiscal calendar uses ISO weeks with 4-4-5 period grouping. An obse
 
 **Scope:** Forecast snapshots, inbound forecasts, capacity breaches, recommendations and forecast accuracy depend on later phases and are not generated here. The original flat generator was replaced; it no longer writes `synthetic_purchase_orders.csv`. The original cleaner, feature module and notebooks still expect that flat schema and will not read the linked tables. Keep any previously generated flat CSV only for historical reference; use the new CSVs to review Phase 2. The project does not yet train models.
 
+## Revised Phase 3: Validate the linked data
+
+After generating the CSVs, run these commands from the project root in PowerShell:
+
+```powershell
+python -m src.validation.validate_data
+Get-Content .\reports\data_quality_report.md
+Import-Csv .\reports\data_quality_checks.csv | Where-Object Status -eq FAIL
+python -m unittest discover -s tests
+```
+
+- `src/validation/validate_data.py` tests the files without changing them. A duplicate primary key means two records claim the same identity; a broken foreign key means a row points to a record that doesn't exist. The validator also checks event dates, quantities and totals against the original receipts. A failed check returns exit code 1 and still writes the reports.
+- `src/validation/schema.py` describes each file's grain (what one row means), keys, types and allowed blanks. Run `python -m src.validation.schema` to regenerate [the data dictionary](docs/data_dictionary.md) after updating the schema.
+- `tests/test_validate_data.py` checks known-good data and deliberately broken inputs. The reports are local and ignored by Git. Intentional missing ASNs, multiple partial receipts and long transit delays are explained separately from failures.
+
+Phase 3 checks when source records became available. Testing whether the forecast itself uses only data known at each snapshot, as well as forecast totals, capacity breaches and forecast accuracy, is pending Phase 4.
+
 ## Where things live
 
 | Folder | Role |
@@ -89,6 +106,7 @@ The synthetic fiscal calendar uses ISO weeks with 4-4-5 period grouping. An obse
 | `src/evaluation/` | Measures and compares how well the predictions work. |
 | `src/visualization/` | Turns results and errors into charts. |
 | `src/utils/` | Holds settings shared across the lab. |
+| `src/validation/` | Validates the linked CSVs and documents their fields. |
 | `artifacts/models/` | Stores trained models so they can be loaded without retraining. |
 | `artifacts/evaluation_results/` | Stores calculated metrics and model comparison tables. |
 | `reports/` | Holds written findings and figures. |
@@ -100,7 +118,7 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 
 | Path | Planned role |
 | --- | --- |
-| `docs/` | Architecture now; a data dictionary for all CSVs in Phase 3. |
+| `docs/` | Architecture and the data dictionary for the linked CSVs. |
 | `data/raw/` | Separate CSVs for the linked source entities, replacing the old flat PO input. |
 | `src/data_generation/`, `src/preprocessing/` | Evolve the existing generator and preprocessing entry points; no second competing pipeline. |
 | `src/forecasting/` | New rule-based baseline and snapshots, independent of fitted models. |
@@ -140,12 +158,12 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 | Revised phase | Status | What you'll learn |
 | --- | --- | --- |
 | 1. Inspect and propose | Approved | See how the connected entities address the gaps in the flat PO dataset. |
-| 2. Generate relational data | Complete; ready for review | Inspect linked CSV tables produced from a fixed seed. |
-| 3. Validate and document data | Not started | Check dates, quantities and keys; read the data dictionary. |
+| 2. Generate relational data | Complete, approved | Inspect linked CSV tables produced from a fixed seed. |
+| 3. Validate and document data | Complete; ready for review | Check dates, quantities and keys; read the data dictionary. |
 | 4. Build baseline and snapshots | Not started | Estimate inbound volumes without counting the same cases twice. |
 | 5. Prepare model inputs | Not started | Create PO and DC features from only what was known at each cutoff. |
 | 6. Train and compare PO models | Not started | Predict delay, days late, received cases and transit time. |
 | 7. Train and compare DC models | Not started | Forecast daily inbound cases by DC and category and compare to the baseline. |
 | 8. Evaluate and report | Not started | Measure errors on held-out data and explain the charts. |
 
-Review the Phase 2 CSVs before approving Phase 3 validation and the data dictionary.
+Review the Phase 3 validation results before approving Phase 4 forecasting.
