@@ -1,145 +1,368 @@
-"""Generate one reproducible historical record per fictional purchase order."""
+"""Generate linked synthetic inbound-planning CSVs without training a model."""
 
 import numpy as np
 import pandas as pd
 
-from src.utils.config import N_RECORDS, RANDOM_SEED, RAW_DATA_DIR
+from src.utils.config import N_PURCHASE_ORDERS, RANDOM_SEED, RAW_DATA_DIR
 
-# Approximate route distances in km to the three UK distribution centres.
-DISTANCES_KM = {
-    "United Kingdom": (140, 260, 340),
-    "France": (460, 690, 830),
-    "Germany": (740, 960, 1_110),
-    "United States": (6_400, 6_550, 6_600),
-    "India": (9_700, 9_850, 10_000),
-    "China": (17_400, 17_650, 17_800),
-}
-CATEGORIES = ("Grocery", "Apparel", "Homeware", "Electronics", "Health & Beauty")
-
-
-def make_supplier_profiles(rng: np.random.Generator) -> pd.DataFrame:
-    """Create four different supplier profiles in each of six origin countries."""
-    profiles = []
-    for country in DISTANCES_KM:
-        # On-time score, average delay, fill rate, partial rate, lead-time spread.
-        for reliability, delay, fill_rate, partial_rate, variability in (
-            (0.95, 0.5, 0.98, 0.04, 0.6),
-            (0.70, 3.5, 0.94, 0.14, 1.7),
-            (0.92, 0.9, 0.84, 0.23, 0.8),
-            (0.80, 2.2, 0.92, 0.17, 3.2),
-        ):
-            profiles.append({
-                "supplier_id": f"SUP-{len(profiles) + 1:03}",
-                "supplier_country": country,
-                "supplier_reliability_score": round(reliability + rng.uniform(-0.025, 0.025), 3),
-                "supplier_historical_avg_delay_days": round(delay + rng.uniform(-0.25, 0.25), 2),
-                "supplier_historical_fill_rate": round(fill_rate + rng.uniform(-0.015, 0.015), 3),
-                "supplier_partial_delivery_frequency": round(partial_rate + rng.uniform(-0.02, 0.02), 3),
-                "supplier_lead_time_variability_days": round(variability + rng.uniform(-0.25, 0.25), 2),
-            })
-    return pd.DataFrame(profiles)
+DAY = pd.Timedelta(days=1)
+HISTORY_END = pd.Timestamp("2025-01-01")
+PLAN_END = pd.Timestamp("2025-04-30")
+STOCK_START = HISTORY_END - 100 * DAY
+COUNTRIES = ("United Kingdom", "France", "Germany", "United States", "India", "China")
+CATEGORIES = (
+    "Grocery", "Apparel", "Homeware", "Electronics", "Health & Beauty", "Frozen",
+    "Produce", "Beverages", "Seasonal", "Pet Care", "Toys", "Household",
+)
 
 
-def generate_purchase_orders(n_records: int = N_RECORDS, seed: int = RANDOM_SEED) -> pd.DataFrame:
-    """Simulate dates and quantities in the order they arise in the PO lifecycle."""
-    rng = np.random.default_rng(seed)
-    profiles = make_supplier_profiles(rng)
-    supplier_weights = rng.uniform(0.6, 1.4, len(profiles))
-    supplier_rows = rng.choice(len(profiles), n_records, p=supplier_weights / supplier_weights.sum())
-    orders = profiles.iloc[supplier_rows].reset_index(drop=True)
-    country = orders["supplier_country"].to_numpy()
-    start = pd.Timestamp("2022-01-01")
-    period_days = (pd.Timestamp("2025-01-01") - start).days
-    creation = start + pd.to_timedelta(np.sort(rng.integers(0, period_days, n_records)), unit="D")
-    peak_season = creation.month.isin([10, 11, 12])
-    dc = rng.choice(3, n_records, p=[0.45, 0.35, 0.20])
-    category = rng.integers(0, len(CATEGORIES), n_records)
-    typical_cases = np.array([850, 450, 260, 180, 380])[category]
-    order_size = typical_cases * rng.lognormal(mean=0.0, sigma=0.55, size=n_records)
-    ordered = np.rint(order_size * np.where(peak_season, 1.25, 1.0)).astype(int).clip(25, 6_000)
+def table(columns, rows):
+    return pd.DataFrame.from_records(rows, columns=columns.split())
 
-    european = np.isin(country, ["United Kingdom", "France", "Germany"])
-    road = european
-    air = ~european & (rng.random(n_records) < np.where(peak_season, 0.24, 0.12))
-    mode = np.select([road, air], ["Road", "Air"], default="Ocean")
-    distance = np.array([DISTANCES_KM[origin][centre] for origin, centre in zip(country, dc)])
-    # Air distance follows a more direct route than ocean, especially from Asia.
-    air_distance = np.rint(distance * np.where(country == "China", 0.48, 0.76))
-    distance = np.where(air, air_distance, distance).astype(int)
-    planned_transit = np.ceil(np.select(
-        [road, air], [1 + distance / 450, 2 + distance / 5_000], default=5 + distance / 650
-    )).astype(int)
-    planned_preparation = rng.integers(2, 8, n_records) + (ordered >= 900)
-    planned_lead_time = planned_preparation + planned_transit + 1
-    expected = creation + pd.to_timedelta(planned_lead_time, unit="D")
 
-    fill_rate = orders["supplier_historical_fill_rate"].to_numpy()
-    confirmed_share = np.clip(fill_rate + 0.04 + rng.normal(0, 0.045, n_records), 0.65, 1.0)
-    confirmed = np.floor(ordered * confirmed_share).astype(int)
-    partial = rng.random(n_records) < orders["supplier_partial_delivery_frequency"].to_numpy()
-    shipped = np.where(partial, np.floor(confirmed * rng.uniform(0.60, 0.91, n_records)), confirmed).astype(int)
+def reference_tables():
+    dates = pd.date_range("2022-01-01", PLAN_END + 60 * DAY)
+    iso = dates.isocalendar()
+    # The lab uses ISO weeks as its synthetic fiscal calendar, not a retailer's fiscal rule.
+    holidays = {
+        "01-01": "New Year", "05-01": "Spring Holiday",
+        "12-25": "Christmas Day", "12-26": "Boxing Day",
+    }
+    fiscal = pd.DataFrame({
+        "calendar_date": dates, "fiscal_year": iso.year.to_numpy(),
+        "fiscal_week": iso.week.to_numpy(),
+        "fiscal_period": np.minimum(np.searchsorted((4, 8, 13, 17, 21, 26, 30, 34, 39, 43, 47, 52), iso.week) + 1, 12),
+        "day_of_week": dates.dayofweek + 1,
+        "holiday_name": dates.strftime("%m-%d").map(holidays),
+    })
+    fiscal["holiday_flag"] = fiscal["holiday_name"].notna()
 
-    reliability = orders["supplier_reliability_score"].to_numpy()
-    disruption = rng.random(n_records) < (1 - reliability)
-    supplier_delay = orders["supplier_historical_avg_delay_days"].to_numpy()
-    variability = orders["supplier_lead_time_variability_days"].to_numpy()
-    preparation = np.rint(
-        planned_preparation + rng.normal(0, variability) + disruption * (2 + supplier_delay)
-    ).astype(int).clip(min=1)
-    dispatch = creation + pd.to_timedelta(preparation, unit="D")
+    categories = table("category_id category_name", enumerate(CATEGORIES, 1))
+    dcs = table("dc_id dc_name location", [
+        (1, "South DC", "Southampton"), (2, "Central DC", "Coventry"),
+        (3, "North DC", "Leeds"), (4, "West DC", "Bristol"), (5, "East DC", "Norwich"),
+    ])
+    return {
+        "fiscal_calendar": fiscal,
+        "categories": categories,
+        "skus": table("sku_id category_id sku_name", (
+            (100 * category + variant, category, f"{name} item {variant:02}")
+            for category, name in categories.itertuples(index=False, name=None)
+            for variant in range(1, 31)
+        )),
+        "planners": table("planner_id planner_name", ((i, f"Planner {i:02}") for i in range(1, 9))),
+        "planner_categories": table("planner_id category_id", (
+            (1 + (category - 1) % 8, category) for category in categories.category_id
+        )),
+        "distribution_centres": dcs,
+        "carriers": table("carrier_id carrier_name carrier_type", (
+            (i, f"Carrier {i:02}", mode)
+            for i, mode in enumerate(("Road",) * 4 + ("Air",) * 4 + ("Ocean",) * 4, 1)
+        )),
+        "dc_doors": table("door_id dc_id door_type", (
+            (dc * 10 + i, dc, "Chilled" if i <= 2 else "General")
+            for dc in dcs.dc_id for i in range(1, 9)
+        )),
+        "dc_chambers": table("chamber_id dc_id chamber_name chamber_capacity", (
+            (dc * 10 + i, dc, name, maximum)
+            for dc in dcs.dc_id
+            for i, (name, maximum) in enumerate((("Ambient", 13_000), ("Chilled", 5_000), ("Frozen", 3_000)), 1)
+        )),
+        "dc_category_chambers": table("dc_id category_id chamber_id", (
+            (dc, category, dc * 10 + {6: 3, 7: 2}.get(category, 1))
+            for dc in dcs.dc_id for category in categories.category_id
+        )),
+    }
 
-    carrier_number = rng.integers(0, 4, n_records)
-    carrier_prefix = np.select([road, air], ["RD", "AR"], default="OC")
-    carrier_delay = np.select([road, air], [0.15, 0.25], default=0.60) + 0.45 * carrier_number
-    transit_noise = rng.normal(0, np.select([road, air], [0.65, 0.85], default=2.2))
-    peak_congestion = peak_season * rng.integers(0, 3, n_records)
-    # Rare disruptions (such as port closures) leave a noticeable long tail.
-    severe_disruption = (rng.random(n_records) < 0.009) * rng.integers(12, 32, n_records)
-    actual_transit = np.rint(
-        planned_transit + transit_noise + rng.poisson(carrier_delay) + peak_congestion + severe_disruption
-    ).astype(int).clip(min=1)
-    arrival = dispatch + pd.to_timedelta(actual_transit, unit="D")
-    delay_days = (arrival - expected).days.to_numpy().clip(min=0)
-    shortage = rng.random(n_records) < (0.04 + (1 - fill_rate) * 0.25)
-    received = np.where(shortage, np.floor(shipped * rng.uniform(0.80, 0.99, n_records)), shipped).astype(int)
 
-    orders = orders.assign(
-        po_number=[f"PO-{i:06}" for i in range(1, n_records + 1)],
-        po_creation_date=creation,
-        product_category=np.array(CATEGORIES)[category],
-        ordered_cases=ordered,
-        confirmed_cases=pd.array(confirmed, dtype="Int64"),
-        expected_delivery_date=expected,
-        planned_lead_time_days=planned_lead_time,
-        destination_dc=np.array(["DC-UK-SOUTH", "DC-UK-MIDLANDS", "DC-UK-NORTH"])[dc],
-        shipment_id=[f"SHP-{i:06}" for i in range(1, n_records + 1)],
-        dispatch_date=dispatch,
-        transport_mode=mode,
-        carrier_id=[f"{prefix}-{number + 1:02}" for prefix, number in zip(carrier_prefix, carrier_number)],
-        origin_country=country,
-        destination_country="United Kingdom",
-        distance_km=distance,
-        carrier_historical_delay_days=carrier_delay.round(2),
-        actual_arrival_date=arrival,
-        actual_received_cases=received,
-        shipped_cases=shipped,
-        actual_transit_duration_days=actual_transit,
-        delay_days=delay_days,
-        is_delayed=(delay_days > 0).astype(int),
+def supplier_profiles():
+    # These profiles drive behaviour. The exported historical rates come from actual events.
+    return [
+        (country, on_time, fill, asn_rate)
+        for country in COUNTRIES
+        for on_time, fill, asn_rate in (
+            (.95, .99, .99), (.67, .96, .88), (.88, .80, .93), (.75, .88, .72),
+        )
+    ]
+
+
+def build_plans(rng, tables):
+    dates = pd.date_range("2022-04-01", PLAN_END)
+    dc_choices = (.32, .25, .19, .14, .10)
+    plan_rows, arrival_rows = [], []
+    for plan_id in range(1, 2001):
+        due = pd.Timestamp(rng.choice(dates))
+        dc = int(rng.choice(range(1, 6), p=dc_choices))
+        category = int(rng.integers(1, 13))
+        peak = 1.6 if due.month in (10, 11, 12) and category in (1, 8, 9, 11) else 1.0
+        cases = round(rng.lognormal(6.8, .55) * peak)
+        planning_date = due - 60 * DAY
+        planner = 1 + (category - 1) % 8
+        plan_rows.append((plan_id, dc, category, planning_date, cases, planner))
+        portions = [cases // 2, cases - cases // 2] if plan_id % 4 == 0 else [cases]
+        for portion in portions:
+            arrival_rows.append((len(arrival_rows) + 1, plan_id, dc, category, due, portion, planning_date))
+
+    plans = table("plan_id dc_id category_id planning_date planned_cases planner_id", plan_rows)
+    arrivals = table(
+        "planned_arrival_id plan_id dc_id category_id planned_arrival_date planned_cases available_at", arrival_rows,
     )
-    # Simulate gaps in the recorded feeds, not physically missing quantities.
-    orders.loc[rng.random(n_records) < 0.04, "confirmed_cases"] = pd.NA
-    orders.loc[rng.random(n_records) < 0.02, "carrier_historical_delay_days"] = np.nan
-    return orders
+    baseline = arrivals.groupby(["dc_id", "category_id", "planned_arrival_date"], as_index=False).agg(
+        planned_cases=("planned_cases", "sum"), available_at=("available_at", "min"),
+    ).rename(columns={"planned_arrival_date": "mabd"})
+    baseline.insert(0, "mabd_id", range(1, len(baseline) + 1))
+    baseline["fiscal_week"] = baseline["mabd"].dt.isocalendar().week
+    tables.update(replenishment_plans=plans, planned_arrivals=arrivals, inbound_plans=baseline)
 
 
-def main() -> None:
-    orders = generate_purchase_orders()
+def generate_orders(rng, tables, profiles, n_orders):
+    orders, lines, acknowledgements, allocations = [], [], [], []
+    shipments, receipts, appointments, bookings = [], [], [], []
+    plan_lots = list(tables["planned_arrivals"].itertuples(index=False))
+    eligible = rng.permutation([i for i, lot in enumerate(plan_lots) if lot.planned_arrival_date < HISTORY_END + 30 * DAY])
+    mabd_ids = tables["inbound_plans"].set_index(["dc_id", "category_id", "mabd"]).mabd_id.to_dict()
+    holiday_dates = set(tables["fiscal_calendar"].loc[lambda frame: frame.holiday_flag, "calendar_date"])
+    history_dates = pd.date_range("2022-04-01", HISTORY_END - DAY)
+    last_slot = {}
+
+    for po_id in range(1, n_orders + 1):
+        supplier = int(rng.integers(1, len(profiles) + 1))
+        country, on_time, fill, asn_rate = profiles[supplier - 1]
+        lot = plan_lots[eligible[po_id - 1]] if po_id <= min(round(n_orders * .20), len(eligible)) else None
+        dc = lot.dc_id if lot else int(rng.choice(range(1, 6), p=(.32, .25, .19, .14, .10)))
+        first_category = lot.category_id if lot else int(rng.integers(1, 13))
+        planner = 1 + (first_category - 1) % 8
+        mode = "Road" if country in COUNTRIES[:3] else ("Air" if rng.random() < .16 else "Ocean")
+        route_days = {"Road": 3, "Air": 5, "Ocean": 22}[mode] + int(rng.integers(0, 4))
+        lead_days = route_days + int(rng.integers(5, 11))
+        created = lot.planned_arrival_date - lead_days * DAY if lot else pd.Timestamp(rng.choice(history_dates))
+        if created >= HISTORY_END:
+            continue
+        orders.append((po_id, supplier, planner, created))
+        n_lines = int(rng.choice((1, 2, 3), p=(.53, .34, .13)))
+        remaining_plan = lot.planned_cases if lot else 0
+        for line_no in range(n_lines):
+            line_id = len(lines) + 1
+            category = first_category
+            sku = 100 * category + int(rng.integers(1, 17))
+            due = created + lead_days * DAY
+            linked = lot is not None and remaining_plan > 0 and (line_no == 0 or po_id % 3 == 0)
+            peak = 1.45 if due.month in (10, 11, 12) and category in (1, 8, 9, 11) else 1
+            ordered = max(12, round(rng.lognormal(5.9, .62) * peak))
+            if linked:
+                share = rng.uniform(.55, 1)
+                planned_allocation = remaining_plan if share >= .80 else int(remaining_plan * share)
+                allocated = max(1, min(ordered, planned_allocation))
+                allocations.append((len(allocations) + 1, lot.planned_arrival_id, line_id, allocated, created))
+                remaining_plan -= allocated
+            mabd = mabd_ids.get((dc, category, due))
+            ack_date = created + int(rng.integers(1, 4)) * DAY
+            confirmed_ship_date = due - route_days * DAY
+            partial_ack = rng.random() < (1 - fill) * 2 + .10
+            confirmed = max(1, int(ordered * rng.uniform(.55, .95))) if partial_ack else ordered
+            if ack_date < HISTORY_END and rng.random() < .81:
+                acknowledgements.append((len(acknowledgements) + 1, line_id, confirmed, ack_date, confirmed_ship_date, ack_date))
+
+            # A missing ASN only hides the notification. The goods can still arrive.
+            closed_at = None
+            if rng.random() < .94:
+                prep_delay = 0 if rng.random() < on_time else int(rng.integers(2, 8))
+                shipped = max(1, int(confirmed * rng.uniform(.62, .94))) if rng.random() < .17 else confirmed
+                splits = [shipped]
+                if shipped >= 4 and rng.random() < .22:
+                    splits = [shipped // 2, shipped - shipped // 2]
+                posted_times = []
+                for part, quantity in enumerate(splits):
+                    dispatched = confirmed_ship_date + (prep_delay + part * 2) * DAY
+                    if dispatched >= HISTORY_END:
+                        break
+                    carrier = int(rng.choice({"Road": (1, 2, 3, 4), "Air": (5, 6, 7, 8), "Ocean": (9, 10, 11, 12)}[mode]))
+                    eta = dispatched + route_days * DAY
+                    disruption = int(rng.integers(12, 28)) if rng.random() < .012 else 0
+                    congestion = int(eta.month in (10, 11, 12) and rng.random() < .3)
+                    actual = eta + (int(rng.integers(-2, 2)) + congestion + (carrier % 4 == 0) + disruption) * DAY
+                    actual += DAY if actual in holiday_dates else pd.Timedelta(0)
+                    reported_at = dispatched + int(rng.integers(0, 2)) * DAY
+                    shipment_id = f"SHP-{line_id:05}-{part + 1}"
+                    asn = None
+                    if reported_at < HISTORY_END and rng.random() < asn_rate:
+                        asn = len(shipments) + 1
+                        distance = int(rng.integers(150, 1500) if mode == "Road" else rng.integers(3500, 16000))
+                        shipments.append((asn, shipment_id, line_id, carrier, quantity, dispatched, eta, distance, reported_at))
+                    if asn is not None and rng.random() < .24:
+                        slot_day = max(eta, reported_at + DAY)
+                        replacement = None
+                        for rebook in range(1 + int(rng.random() < .16)):
+                            booked_at = reported_at if rebook == 0 else slot_day - DAY
+                            if booked_at >= HISTORY_END:
+                                break
+                            if rebook:
+                                slot_day += DAY
+                            # Move to the next date if all matching door slots are booked.
+                            doors = [dc * 10 + i for i in (range(1, 3) if category in (6, 7) else range(3, 9))]
+                            while True:
+                                open_slots = [(door, hour) for door in doors for hour in range(7, 19, 2)
+                                              if (door, slot_day, hour) not in last_slot]
+                                if open_slots:
+                                    break
+                                slot_day += DAY
+                            door, hour = open_slots[int(rng.integers(0, len(open_slots)))]
+                            appt_id = len(appointments) + 1
+                            last_slot[door, slot_day, hour] = appt_id
+                            appointments.append((appt_id, dc, carrier, door, slot_day, f"{hour:02}:00", "booked",
+                                                 replacement, None, booked_at))
+                            bookings.append((appt_id, asn))
+                            replacement = appt_id
+
+                    arrived_at = actual + pd.Timedelta(hours=8)
+                    posted = actual + int(rng.random() < .20) * DAY
+                    received = max(1, int(quantity * rng.uniform(.78, .96))) if rng.random() < (1 - fill) else quantity
+                    receipt_parts = [received // 2, received - received // 2] if received >= 4 and rng.random() < .19 else [received]
+                    for offset, grn_qty in enumerate(receipt_parts):
+                        receipt_date = posted + offset * DAY
+                        posted_at = receipt_date + pd.Timedelta(hours=15)
+                        if posted_at < HISTORY_END:
+                            receipts.append((len(receipts) + 1, line_id, dc, receipt_date, asn if reported_at <= posted_at else None,
+                                             shipment_id, grn_qty, arrived_at, posted_at))
+                            posted_times.append(posted_at)
+                        else:
+                            break
+                    else:
+                        continue
+                    break
+                else:
+                    if len(posted_times) >= len(splits):
+                        closed_at = max(posted_times)
+            lines.append((line_id, po_id, sku, category, dc, ordered, due, mabd, closed_at))
+
+    tables.update(
+        purchase_orders=table("po_id supplier_id planner_id po_creation_date", orders),
+        purchase_order_lines=table("po_line_id po_id sku_id category_id dc_id ordered_cases due_date mabd_id closed_at", lines),
+        planned_arrival_po_allocations=table("allocation_id planned_arrival_id po_line_id allocated_cases available_at", allocations),
+        supplier_acknowledgements=table("acknowledgement_id po_line_id acknowledged_quantity acknowledgement_date revised_sta available_at", acknowledgements),
+        asns=table("asn_id shipment_id po_line_id carrier_id shipped_cases shipment_date eta distance_km available_at", shipments),
+        goods_receipts=table("grn_id po_line_id dc_id receipt_date asn_id shipment_id grn_qty actual_arrival_at posted_at", receipts),
+        dock_appointments=table("appointment_id dc_id carrier_id door_id appointment_date slot_time appointment_status replaces_appointment_id recommendation_id available_at", appointments),
+        appointment_asns=table("appointment_id asn_id", bookings),
+    )
+    for name, key in (("purchase_order_lines", "mabd_id"), ("goods_receipts", "asn_id"),
+                      ("dock_appointments", "replaces_appointment_id"), ("dock_appointments", "recommendation_id")):
+        tables[name][key] = tables[name][key].astype("Int64")
+
+
+
+def build_capacity(rng, tables):
+    capacity, limits = [], []
+    for dc in tables["distribution_centres"].dc_id:
+        chambers = tables["dc_chambers"].loc[lambda frame: frame.dc_id.eq(dc)]
+        for date in pd.date_range("2023-01-01", PLAN_END):
+            doors = 8 if date.dayofweek < 5 else 5
+            doors -= int(rng.random() < .12)
+            cases = round((3400 - (dc - 1) * 240) * doors / 8 * rng.uniform(.82, 1.18))
+            if rng.random() < .06:
+                cases = round(cases * .38)
+            capacity_id = len(capacity) + 1
+            capacity.append((capacity_id, dc, date, cases, doors, date - 14 * DAY))
+            for index, chamber_id in enumerate(chambers.chamber_id):
+                limits.append((capacity_id, chamber_id, round(cases * (.77, .33, .23)[index])))
+    tables["dc_capacity"] = table("capacity_id dc_id capacity_date cases_per_day available_doors available_at", capacity)
+    tables["dc_chamber_limits"] = table("capacity_id chamber_id cases_per_day", limits)
+
+
+def build_receipt_history(tables, profiles):
+    receipts = tables["goods_receipts"].merge(
+        tables["purchase_order_lines"][["po_line_id", "sku_id", "category_id", "po_id", "due_date", "ordered_cases", "closed_at"]],
+        on="po_line_id",
+    )
+    receipts = receipts.merge(tables["purchase_orders"][["po_id", "supplier_id"]], on="po_id")
+    # A supplier period only includes lines closed in that month, not future receipts.
+    completed = receipts.dropna(subset=["closed_at"])
+    by_line = completed.groupby(
+        ["supplier_id", "po_line_id", "closed_at", "due_date", "ordered_cases"], as_index=False,
+    ).agg(first_arrival=("actual_arrival_at", "min"), received_cases=("grn_qty", "sum"))
+    by_line["on_time"] = by_line.first_arrival.dt.normalize().le(by_line.due_date)
+    by_line["performance_period"] = by_line.closed_at.dt.to_period("M").dt.start_time
+    performance = by_line.groupby(["supplier_id", "performance_period"], as_index=False).agg(
+        on_time_percentage=("on_time", "mean"), received_cases=("received_cases", "sum"),
+        ordered_cases=("ordered_cases", "sum"),
+    )
+    completed = completed.assign(
+        performance_period=completed.closed_at.dt.to_period("M").dt.start_time,
+        has_asn=completed.asn_id.notna(),
+    )
+    coverage = completed.groupby(["supplier_id", "performance_period", "shipment_id"]).has_asn.max()
+    coverage = coverage.groupby(level=[0, 1]).mean().rename("asn_percentage")
+    performance = performance.join(coverage, on=["supplier_id", "performance_period"])
+    performance["fill_rate"] = performance.received_cases / performance.ordered_cases
+    performance["available_at"] = performance.performance_period + pd.offsets.MonthBegin(1)
+    performance.insert(0, "supplier_performance_id", range(1, len(performance) + 1))
+    tables["supplier_performance"] = performance.drop(columns=["received_cases", "ordered_cases"])
+
+    suppliers = table("supplier_id supplier_name supplier_country", (
+        (i, f"Supplier {i:02}", profile[0]) for i, profile in enumerate(profiles, 1)
+    ))
+    # Master history is a dated warm-up scorecard, not an end-of-dataset value.
+    warmup = performance.loc[performance.available_at.le("2023-01-01")].groupby("supplier_id").agg(
+        historical_on_time_percentage=("on_time_percentage", "mean"),
+        historical_fill_rate=("fill_rate", "mean"),
+        historical_asn_percentage=("asn_percentage", "mean"),
+    )
+    suppliers = suppliers.join(warmup, on="supplier_id")
+    suppliers["supplier_reliability"] = suppliers.historical_on_time_percentage
+    suppliers["history_available_at"] = pd.Timestamp("2023-01-01")
+    tables["suppliers"] = suppliers
+
+    dimensions = tables["distribution_centres"].dc_id, tables["categories"].category_id
+    ly_days = pd.date_range("2023-01-01", HISTORY_END - DAY)
+    history = pd.MultiIndex.from_product(
+        (*dimensions, ly_days), names=["dc_id", "category_id", "prior_year_calendar_date"],
+    ).to_frame(index=False)
+    daily = receipts.groupby(["dc_id", "category_id", "receipt_date"]).grn_qty.sum().rename("received_cases")
+    daily.index = daily.index.set_names("prior_year_calendar_date", level="receipt_date")
+    history = history.join(daily, on=["dc_id", "category_id", "prior_year_calendar_date"])
+    history["received_cases"] = history.received_cases.fillna(0).astype(int)
+    calendar = tables["fiscal_calendar"].set_index("calendar_date")
+    history = history.join(calendar[["fiscal_year", "fiscal_week", "day_of_week"]], on="prior_year_calendar_date")
+    history.insert(0, "ly_actual_id", range(1, len(history) + 1))
+    tables["ly_actuals"] = history
+
+    # This receipt-only stock view has no reservations, demand or outbound movements.
+    stock_keys = receipts.groupby(["dc_id", "sku_id"]).size().rename("count").reset_index()
+    stock_keys = stock_keys.sort_values(["dc_id", "count", "sku_id"], ascending=[True, False, True])
+    stock_keys = stock_keys.groupby("dc_id").head(80)[["dc_id", "sku_id"]]
+    stock_days = pd.DataFrame({"inventory_date": pd.date_range(STOCK_START, HISTORY_END - DAY)})
+    stock = stock_keys.merge(stock_days, how="cross")
+    stock_daily = receipts.groupby(["dc_id", "sku_id", "receipt_date"]).grn_qty.sum().rename("received_today")
+    stock_daily.index = stock_daily.index.set_names("inventory_date", level="receipt_date")
+    stock = stock.join(stock_daily, on=["dc_id", "sku_id", "inventory_date"])
+    opening = receipts.loc[receipts.receipt_date.lt(STOCK_START)].groupby(["dc_id", "sku_id"]).grn_qty.sum()
+    stock["on_hand_cases"] = (
+        stock.join(opening, on=["dc_id", "sku_id"]).grn_qty.fillna(0)
+        + stock.received_today.fillna(0).groupby([stock.dc_id, stock.sku_id]).cumsum()
+    ).astype(int)
+    stock["available_cases"] = stock.on_hand_cases
+    tables["inventory_availability"] = stock.drop(columns="received_today")
+
+
+def generate_inbound_tables(seed=RANDOM_SEED, n_orders=N_PURCHASE_ORDERS):
+    """Return source tables from one repeatable order-to-receipt simulation."""
+    rng = np.random.default_rng(seed)
+    tables = reference_tables()
+    profiles = supplier_profiles()
+    build_plans(rng, tables)
+    generate_orders(rng, tables, profiles, n_orders)
+    build_capacity(rng, tables)
+    build_receipt_history(tables, profiles)
+    return tables
+
+
+def main():
+    tables = generate_inbound_tables()
     RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    output_path = RAW_DATA_DIR / "synthetic_purchase_orders.csv"
-    orders.to_csv(output_path, index=False, date_format="%Y-%m-%d")
-    print(f"Generated {len(orders):,} purchase orders with {len(orders.columns)} columns.")
-    print(f"Saved dataset to: {output_path}")
+    for name, records in sorted(tables.items()):
+        records.to_csv(RAW_DATA_DIR / f"{name}.csv", index=False)
+        print(f"{name}.csv: {len(records):,} rows")
+    print(f"Saved {len(tables)} linked source tables to {RAW_DATA_DIR}")
 
 
 if __name__ == "__main__":

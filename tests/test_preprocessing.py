@@ -7,7 +7,6 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from src.data_generation.generate_data import generate_purchase_orders
 from src.preprocessing.clean_data import DATE_COLUMNS, clean_data, duplicate_counts, load_raw_data
 from src.preprocessing.feature_engineering import (
     FEATURE_SETS,
@@ -18,10 +17,17 @@ from src.preprocessing.feature_engineering import (
     prepare_catboost_features,
 )
 
+def legacy_orders():
+    """Fixed examples for the old flat-input cleaner until revised Phase 5."""
+    orders = pd.read_json(Path(__file__).with_name("legacy_purchase_orders.json"), orient="split")
+    for column in DATE_COLUMNS:
+        orders[column] = pd.to_datetime(orders[column])
+    return orders.astype({"confirmed_cases": "Int64", "carrier_historical_delay_days": float})
+
 
 class CleaningTests(unittest.TestCase):
     def setUp(self):
-        self.orders = generate_purchase_orders(200).dropna().reset_index(drop=True)
+        self.orders = legacy_orders().dropna().reset_index(drop=True)
 
     def test_csv_loads_dates_and_nullable_confirmation(self):
         self.orders.loc[0, "confirmed_cases"] = pd.NA
@@ -91,7 +97,7 @@ class CleaningTests(unittest.TestCase):
 
 class FeatureTests(unittest.TestCase):
     def test_features_use_only_values_known_at_the_prediction_stage(self):
-        engineered = engineer_features(clean_data(generate_purchase_orders(200)))
+        engineered = engineer_features(clean_data(legacy_orders()))
         expected_targets = {
             "delay_classification": "is_delayed",
             "delay_regression": "delay_days",
@@ -125,7 +131,7 @@ class FeatureTests(unittest.TestCase):
                     self.assertIn("transport_mode", features)
 
     def test_calendar_quantity_route_features_and_unknown_confirmation(self):
-        orders = generate_purchase_orders(100)
+        orders = legacy_orders()
         orders.loc[0, ["ordered_cases", "confirmed_cases", "shipped_cases"]] = [100, 80, 60]
         orders.loc[0, ["distance_km", "planned_lead_time_days"]] = [300, 10]
         orders.loc[0, "supplier_reliability_score"] = 0.8

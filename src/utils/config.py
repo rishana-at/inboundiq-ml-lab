@@ -13,8 +13,8 @@ REPORTS_DIR = PROJECT_ROOT / "reports"
 
 # Later phases will reuse this seed so repeated experiments are easier to compare.
 RANDOM_SEED = 42
-# One record will represent one historical purchase order in the synthetic dataset.
-N_RECORDS = 50_000
+# Around 5,900 PO headers become roughly 50,000 linked core transaction rows.
+N_PURCHASE_ORDERS = 5_900
 
 REQUIRED_DIRECTORIES = (
     RAW_DATA_DIR,

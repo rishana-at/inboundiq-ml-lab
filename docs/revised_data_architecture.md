@@ -1,10 +1,10 @@
 # Revised inbound data architecture
 
-This is the **revised Phase 1 proposal**, not a schema migration or a new forecast. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
+This is the approved architecture. Phase 2 implements the linked data sources; forecasting and models are later phases. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
 
-## What the lab does today
+## What the original lab did
 
-The checkout contains the original setup, generator and preprocessing code, plus two exploration/feature notebooks. No CSV was present in the checkout; generated files are ignored by Git. Running the existing generator in a temporary folder produced `synthetic_purchase_orders.csv`: **50,000 rows, 29 columns, 24 suppliers, 3 DCs and 5 categories**. Each row stands for one PO with one tracked shipment and one final receiving outcome. The POs are created in 2022–2024. The generator models seasonality, route and carrier delays, partial shipments, shortages and missing feed values.
+At the Phase 1 inspection, the lab contained a flat generator and preprocessing code, plus two exploration/feature notebooks. No CSV was present in the checkout; generated files are ignored by Git. Running that original generator in a temporary folder produced `synthetic_purchase_orders.csv`: **50,000 rows, 29 columns, 24 suppliers, 3 DCs and 5 categories**. Each row stood for one PO with one tracked shipment and one final receiving outcome. Phase 2 replaced the flat generator with linked CSVs.
 
 - **Order:** `po_number`, `po_creation_date`, `product_category`, `destination_dc`, `ordered_cases`, `expected_delivery_date`, `planned_lead_time_days`.
 - **Supplier:** `supplier_id`, `supplier_country`, `supplier_reliability_score`, `supplier_historical_avg_delay_days`, `supplier_historical_fill_rate`, `supplier_partial_delivery_frequency`, `supplier_lead_time_variability_days`, `confirmed_cases`. These supplier statistics are drawn from fictional starting profiles rather than calculated from transactions.
@@ -156,11 +156,11 @@ For the DC task, compare the rule baseline with Linear Regression, Random Forest
 
 For Forecast Accuracy, match the snapshot's DC, category and target date to the posted GRN totals. Lag is the number of days between snapshot and target date in the DC calendar. Report 1- and 7-day results separately only where matching forecasts and closed actual periods exist. Count no-receipt days as zero only when coverage is known; never treat unknown/future outcomes as zero. For a single row, expose absolute deviation and signed error; report MAD (mean absolute deviation), MAPE (omit zero actuals and show coverage), WMAPE and bias over the corresponding group without double-counting snapshots. For LY Actual, use fiscal year/week/day of week together rather than subtracting 365 days; define a week-53 fallback before evaluation. No evaluation scores are part of this proposal.
 
-## Where the changes will go after approval
+## Where the changes live or will go
 
 | Existing path to adapt | Proposed change |
 | --- | --- |
-| `src/data_generation/generate_data.py` and `src/utils/config.py` | Extend the existing generator entry point and shared settings; keep the seed, patterns and reusable sampling code. Write separate source CSVs into `data/raw/` instead of maintaining a competing flat generator. |
+| `src/data_generation/generate_data.py` and `src/utils/config.py` | Phase 2 replaced the flat generator at the existing entry point. It keeps the seed and core simulation patterns and writes linked source CSVs to `data/raw/`. |
 | `src/preprocessing/clean_data.py`, `src/preprocessing/feature_engineering.py` | Adapt the existing validation and feature entry points to relational joins, as-of features, and chronological three-way splits. Write PO and DC feature views to `data/processed/` rather than treating the old flat files as inputs. |
 | `notebooks/01_data_exploration.ipynb`, `02_feature_engineering.ipynb`, `03_model_experiments.ipynb` | Teach keys, event flow and coverage, then snapshots and leakage checks, then held-out model comparisons. |
 | `src/models/`, `src/evaluation/`, `src/visualization/charts.py` | Fill the existing four PO model stubs and shared metric/comparison/chart stubs. Add one DC model entry point, `src/models/inbound_cases_forecast.py`. |
@@ -181,7 +181,7 @@ New `src/forecasting/baseline.py` would build the as-of baseline and snapshots (
 | Phase | Work | Status |
 | --- | --- | --- |
 | 1 | Inspect the existing dataset and propose the revised architecture. | Approved |
-| 2 | Implement the relational generator and produce entity CSVs. | Not started |
+| 2 | Implement the relational generator and produce entity CSVs. | Complete; ready for review |
 | 3 | Validate the data and write the data dictionary. | Not started |
 | 4 | Build the rule-based baseline and forecast snapshots. | Not started |
 | 5 | Prepare PO and DC model features and splits. | Not started |
