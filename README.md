@@ -2,7 +2,7 @@
 
 InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. The original lab prepares fictional purchase orders (POs) for four prediction tasks: late or on time, days late, cases received, and transit duration. The revised goal adds a central forecast: **how many cases will arrive at each distribution centre (DC), on each day, for each product category, based on information known at the time of the forecast**.
 
-**Status: revised Phase 5 — the chronological feature datasets are ready for review.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings. No models have been trained.
+**Status: revised Phase 6 — four PO-level models are ready to train and test locally.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings. DC-level forecasting still uses the Phase 4 rule baseline.
 
 ## What the revised lab will represent
 
@@ -156,17 +156,56 @@ PO features include ordered cases, planned lead time, due weekday, item/facility
 
 Each CSV carries a `split` column: **train** first, then **validation**, then **test**. Rows from the same PO or DC target date stay together, and boundary groups are dropped if a prediction or label is not ready before the next period starts. Audit timestamps, split labels and outcome columns are not model features; use the code's `TASKS` feature lists rather than passing every CSV column to a model. Later phases must fit encoders and imputers on training rows only.
 
+## Revised Phase 6: Train and test the PO models
+
+On a fresh clone, install the requirements, activate the virtual environment, then run these PowerShell commands from the project root. If you already ran Phase 5, start with the four training commands.
+
+```powershell
+python -m src.data_generation.generate_data
+python -m src.forecasting.baseline
+python -m src.preprocessing.feature_engineering
+python -m src.models.delay_classification
+python -m src.models.delay_regression
+python -m src.models.quantity_prediction
+python -m src.models.eta_prediction
+```
+
+**Training** learns from historical examples. **Inference** loads a trained model and makes predictions without learning anything new. After training, try any of these on rows from the held-out test period:
+
+```powershell
+python -m src.models.predict --task delay_classifier --n 5
+python -m src.models.predict --task delay_regressor --n 5
+python -m src.models.predict --task quantity_regressor --n 5
+python -m src.models.predict --task eta_regressor --n 5
+```
+
+The CLI shows predicted and actual values side by side. For the classifier, `1` means late, `0` means on time or early, and `probability_late` is the model's score used at a fixed 0.50 decision threshold. The other commands predict days late, total received cases, and days in transit. For an arrival estimate, add predicted transit days to the dispatch date.
+
+The trainers fit models **and** preprocessing on train rows, select by validation F1 (classifier) or validation MAE (regressors), then score every candidate on the chronological test rows. They do not pick the winner from the test table or refit on test rows. Logistic and linear baselines scale numerical inputs and one-hot encode categories such as supplier ID. CatBoost reads the category labels directly. Random Forest is the reference for delay-days regression.
+
+Each trainer writes a `*_comparison.csv` and `*_feature_importance.csv` to `artifacts/evaluation_results/`, plus a `.joblib` file for the validation winner to `artifacts/models/`. The saved file includes the model, preprocessing and feature order; rerunning prediction does not retrain. These files are local and Git-ignored. Only load Joblib files you trust.
+
+| Metric | How to read it |
+| --- | --- |
+| Accuracy / precision / recall / F1 | Accuracy counts all correct decisions. Precision asks how often a late alert was right. Recall asks how many genuinely late lines were flagged. F1 balances precision and recall. |
+| Confusion matrix | True positives are correctly flagged late lines. A false positive flags an on-time line, costing follow-up effort; a false negative misses a late line, leaving less time to react. High recall is useful when missed delays cost more than follow-ups. |
+| ROC-AUC / PR-AUC | These summarize how well the probabilities rank late lines over different thresholds. PR-AUC focuses on late-line precision and recall; it changes with the share of late lines. |
+| MAE / RMSE / R² | MAE is the average miss in days or cases. RMSE penalizes large misses more. R² compares squared error with predicting the test mean; a negative value means worse than that reference. |
+| WMAPE / signed bias | For received quantity, WMAPE is total absolute case error divided by total actual cases (multiply the CSV ratio by 100 for percent). Bias is the mean predicted minus actual cases per line; positive means overforecast. |
+
+Feature importance measures how much a tree model's validation score drops when a column is shuffled. It tells you what the model relied on, not what caused an outcome.
+
 ## Where things live
 
 | Folder | Role |
 | --- | --- |
 | `data/raw/` | Linked CSVs from the synthetic generator. |
-| `data/processed/` | Baseline and scoring CSVs; later, prepared inputs for models. |
+| `data/processed/` | Baseline, scoring and model input CSVs. |
 | `notebooks/` | Jupyter notebooks for exploration and feature engineering; the model notebook is still a placeholder. |
 | `src/data_generation/` | Produces fictional orders and shipments. |
 | `src/forecasting/` | Allocates visible cases, creates snapshots, checks capacity and scores the baseline. |
 | `src/preprocessing/` | Typed relational loading and chronological feature/target exports. |
-| `src/models/` | Keeps training code separate for each prediction problem. |
+| `src/models/` | Trains and compares PO candidates, and loads saved models for inference. |
 | `src/evaluation/` | Measures and compares how well the predictions work. |
 | `src/visualization/` | Turns results and errors into charts. |
 | `src/utils/` | Holds settings shared across the lab. |
@@ -225,9 +264,9 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 | 2. Generate relational data | Complete, approved | Inspect linked CSV tables produced from a fixed seed. |
 | 3. Validate and document data | Complete, approved | Check dates, quantities and keys; read the data dictionary. |
 | 4. Build baseline and snapshots | Complete, approved | Estimate inbound volumes without counting the same cases twice. |
-| 5. Prepare model inputs | Complete; ready for review | Create PO and DC features from only what was known at each cutoff. |
-| 6. Train and compare PO models | Not started | Predict delay, days late, received cases and transit time. |
+| 5. Prepare model inputs | Complete, approved | Create PO and DC features from only what was known at each cutoff. |
+| 6. Train and compare PO models | Complete; ready for review | Predict delay, days late, received cases and transit time. |
 | 7. Train and compare DC models | Not started | Forecast daily inbound cases by DC and category and compare to the baseline. |
 | 8. Evaluate and report | Not started | Measure errors on held-out data and explain the charts. |
 
-Review the Phase 5 datasets before approving Phase 6.
+Review the four PO model results before approving Phase 7.

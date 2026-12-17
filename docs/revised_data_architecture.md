@@ -1,6 +1,6 @@
 # Revised inbound data architecture
 
-This is the approved architecture. Phases 2 and 3 implement and validate the linked data sources; Phase 4 implements the rule baseline, and Phase 5 exports model inputs. Model training remains for later phases. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
+This is the approved architecture. Phases 2 and 3 implement and validate the linked data sources; Phase 4 implements the rule baseline, Phase 5 exports model inputs, and Phase 6 trains PO models. DC model training remains for Phase 7. The central question is: **How many cases will arrive at this distribution centre (DC) on this day for this category, given what we knew when we made the forecast?**
 
 ## What the original lab did
 
@@ -11,7 +11,7 @@ At the Phase 1 inspection, the lab contained a flat generator and preprocessing 
 - **Shipment:** `shipment_id`, `dispatch_date`, `transport_mode`, `carrier_id`, `origin_country`, `destination_country`, `distance_km`, `carrier_historical_delay_days`, `shipped_cases`.
 - **Outcome:** `actual_arrival_date`, `actual_received_cases`, `actual_transit_duration_days`, `delay_days`, `is_delayed`.
 
-At inspection, the flat cleaner flagged outliers and the feature module sketched PO creation, confirmation and dispatch inputs. Phase 5 replaces these flat paths with typed relational joins and chronological feature exports. There are still **no trained models**.
+At inspection, the flat cleaner flagged outliers and the feature module sketched PO creation, confirmation and dispatch inputs. Phase 5 replaces these flat paths with typed relational joins and chronological feature exports. Phase 6 trains four PO models from these exports.
 
 The flat design cannot represent multi-line POs, separate acknowledgements, missing or multiple ASNs (shipment notices), multiple receipts, unconverted plans, or what was known on a past day. It also lacks planners, MABD and fiscal alignment, dock schedules, receiving capacity, and forecast/exception tracking. The revision separates these records instead of adding more columns to the old CSV.
 
@@ -215,8 +215,8 @@ Phase 3 writes the data-quality report under `reports/`. Phase 4 uses `src/forec
 | 2 | Implement the relational generator and produce entity CSVs. | Complete; approved |
 | 3 | Validate the data and write the data dictionary. | Complete; ready for review |
 | 4 | Build the rule-based baseline and forecast snapshots. | Complete; ready for review |
-| 5 | Prepare PO and DC model features and splits. | Complete; ready for review |
-| 6 | Train and compare the four PO-level tasks. | Not started |
+| 5 | Prepare PO and DC model features and splits. | Complete; approved |
+| 6 | Train and compare the four PO-level tasks. | Complete; ready for review |
 | 7 | Train and compare the DC-level models against the baseline. | Not started |
 | 8 | Evaluate all models and generate charts and reports. | Not started |
 

@@ -1,0 +1,51 @@
+"""Load a trusted saved PO model and show predictions for held-out examples."""
+
+import argparse
+from pathlib import Path
+
+import joblib
+
+from src.models.po_training import RUNS, predict_values, read_examples
+from src.preprocessing.feature_engineering import TASKS
+from src.utils.config import MODELS_DIR, PROCESSED_DATA_DIR
+
+
+def predict_examples(artifact_name, data_dir, models_dir, n):
+    run = RUNS[artifact_name]
+    task = TASKS[run.dataset]
+    bundle = joblib.load(models_dir / f"{artifact_name}.joblib")
+    if (bundle["dataset"], bundle["features"], bundle["classification"]) != (
+        run.dataset, task.features, run.classification,
+    ):
+        raise ValueError("Saved model does not match the current feature contract; retrain it.")
+    frame = read_examples(data_dir, run)
+    test = frame.loc[frame.split.eq("test")].sort_values("prediction_at", kind="stable").head(n)
+    if test.empty:
+        raise ValueError("No held-out test examples found.")
+    values, probability = predict_values(bundle["model"], test[list(task.features)], run.classification)
+    sample = test[list(task.keys) + [task.target]].rename(columns={task.target: "actual"})
+    sample["predicted"] = values
+    if probability is not None:
+        sample["probability_late"] = probability
+    return bundle["algorithm"], task.target, sample
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", choices=RUNS, required=True)
+    parser.add_argument("--n", type=int, default=5)
+    parser.add_argument("--data-dir", type=Path, default=PROCESSED_DATA_DIR)
+    parser.add_argument("--models-dir", type=Path, default=MODELS_DIR)
+    args = parser.parse_args(argv)
+    if args.n < 1:
+        parser.error("--n must be positive")
+    try:
+        algorithm, target, sample = predict_examples(args.task, args.data_dir, args.models_dir, args.n)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\nPrepare Phase 5 data and train the requested PO model first.\n")
+    print(f"{args.task} ({algorithm}) — held-out test rows, target: {target}")
+    print(sample.to_string(index=False, float_format=lambda value: f"{value:.3f}"))
+
+
+if __name__ == "__main__":
+    main()
