@@ -322,7 +322,7 @@ def build_receipt_history(tables, profiles):
     daily = receipts.groupby(["dc_id", "category_id", "receipt_date"]).grn_qty.sum().rename("received_cases")
     daily.index = daily.index.set_names("prior_year_calendar_date", level="receipt_date")
     history = history.join(daily, on=["dc_id", "category_id", "prior_year_calendar_date"])
-    history["received_cases"] = history.received_cases.fillna(0).astype(int)
+    history["received_cases"] = history.received_cases.fillna(0).astype("int64")
     calendar = tables["fiscal_calendar"].set_index("calendar_date")
     history = history.join(calendar[["fiscal_year", "fiscal_week", "day_of_week"]], on="prior_year_calendar_date")
     history.insert(0, "ly_actual_id", range(1, len(history) + 1))
@@ -341,7 +341,7 @@ def build_receipt_history(tables, profiles):
     stock["on_hand_cases"] = (
         stock.join(opening, on=["dc_id", "sku_id"]).grn_qty.fillna(0)
         + stock.received_today.fillna(0).groupby([stock.dc_id, stock.sku_id]).cumsum()
-    ).astype(int)
+    ).astype("int64")
     stock["available_cases"] = stock.on_hand_cases
     tables["inventory_availability"] = stock.drop(columns="received_today")
 
