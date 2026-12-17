@@ -196,11 +196,24 @@ def train_and_save(artifact_name, data_dir, models_dir, results_dir):
     task = TASKS[run.dataset]
     data = split_examples(read_examples(data_dir, run), run)
     trained, validation, importance, winner = fit_candidates(run, data)
+    held_out = data["test"]
+    curve_rows = []
     with threadpool_limits(limits=THREADS):
-        test = {name: predict_scores(model, data["test"], task, run) for name, model in trained.items()}
+        test = {}
+        for name, model in trained.items():
+            if run.classification:
+                _, probability = predict_values(model, held_out[list(task.features)], True)
+                test[name] = classification_scores(held_out[task.target], probability)
+                curve_rows.append(held_out[list(task.keys)].assign(
+                    model=name, actual=held_out[task.target], probability_late=probability,
+                ))
+            else:
+                test[name] = predict_scores(model, held_out, task, run)
     metric = "f1" if run.classification else "mae"
     table = comparison_table(validation, test, winner, run.candidates[0], metric)
     save_artifacts(artifact_name, models_dir, results_dir, trained[winner], winner, table, importance)
+    if curve_rows:
+        pd.concat(curve_rows).to_csv(results_dir / f"{artifact_name}_test_scores.csv", index=False)
     print("Rows: " + ", ".join(f"{key}={len(value):,}" for key, value in data.items()))
     print(table.to_string(index=False, float_format=lambda value: f"{value:.4f}"))
     print(f"Saved {winner} (selected by validation {metric}) as {artifact_name}.joblib.")

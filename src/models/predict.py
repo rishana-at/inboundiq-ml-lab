@@ -10,7 +10,7 @@ from src.preprocessing.feature_engineering import TASKS
 from src.utils.config import MODELS_DIR, PROCESSED_DATA_DIR
 
 
-def predict_examples(artifact_name, data_dir, models_dir, n):
+def predict_examples(artifact_name, data_dir, models_dir, n=None):
     run = RUNS[artifact_name]
     task = TASKS[run.dataset]
     bundle = joblib.load(models_dir / f"{artifact_name}.joblib")
@@ -19,7 +19,9 @@ def predict_examples(artifact_name, data_dir, models_dir, n):
     ):
         raise ValueError("Saved model does not match the current feature contract; retrain it.")
     frame = read_examples(data_dir, run)
-    test = frame.loc[frame.split.eq("test")].sort_values("prediction_at", kind="stable").head(n)
+    test = frame.loc[frame.split.eq("test")].sort_values("prediction_at", kind="stable")
+    if n is not None:
+        test = test.head(n)
     if test.empty:
         raise ValueError("No held-out test examples found.")
     values, probability = predict_values(bundle["model"], test[list(task.features)], run.classification)

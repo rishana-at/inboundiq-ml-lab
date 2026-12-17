@@ -76,9 +76,17 @@ class TrainingTests(unittest.TestCase):
             numeric = bundle["model"].named_steps["prepare"].named_transformers_["numeric"]
             self.assertIn(.7, numeric.named_steps["missing"].statistics_)
             self.assertIn("ordered_cases", pd.read_csv(folder / "delay_classifier_feature_importance.csv").feature.tolist())
+            scores = pd.read_csv(folder / "delay_classifier_test_scores.csv")
+            for name in run.candidates:
+                held_out = scores.loc[scores.model.eq(name)]
+                self.assertEqual(held_out.po_line_id.tolist(), list(range(28, 36)))
+                self.assertEqual(held_out.actual.tolist(), [0, 1] * 4)
+                self.assertTrue(held_out.probability_late.between(0, 1).all())
             _, _, samples = predict_examples("delay_classifier", folder, folder, 2)
             self.assertEqual(samples.po_line_id.tolist(), [28, 29])
             self.assertEqual(samples.predicted.tolist(), samples.actual.tolist())
+            _, _, all_test_rows = predict_examples("delay_classifier", folder, folder)
+            self.assertEqual(all_test_rows.po_line_id.tolist(), list(range(28, 36)))
             stdout = StringIO()
             with redirect_stdout(stdout):
                 predict_main(["--task", "delay_classifier", "--n", "2", "--data-dir", directory, "--models-dir", directory])

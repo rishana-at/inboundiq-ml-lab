@@ -2,7 +2,7 @@
 
 InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. The original lab prepares fictional purchase orders (POs) for four prediction tasks: late or on time, days late, cases received, and transit duration. The revised goal adds a central forecast: **how many cases will arrive at each distribution centre (DC), on each day, for each product category, based on information known at the time of the forecast**.
 
-**Status: revised Phase 7 — PO and DC models are ready to train and test locally.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings.
+**Status: revised Phase 8 — the lab can generate a final evaluation and charts.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings.
 
 ## What the revised lab will represent
 
@@ -215,13 +215,50 @@ The trainer fits Linear Regression, Random Forest, HistGradientBoosting, CatBoos
 
 In the seeded run, CatBoost won among the ML candidates on validation, but **the rule won on test MAE and WMAPE**: 108.70 cases and 137.82% versus CatBoost's 117.14 cases and 148.52%. CatBoost reduced RMSE (241.69 vs. 312.92), but forecast about 22,653 more cases than the rule on rows with no receipts. Only 248 of 1,440 test snapshot rows had any receipts. Keep the rule as the reference; a lower RMSE alone isn't enough to replace it.
 
+## Revised Phase 8: Review the final results
+
+With the virtual environment active and Phase 5 datasets ready, run `python -m src.evaluation.run_all_evaluation`. It reuses saved models and evaluation CSVs; only a task missing a required artifact is trained. If you trained Phase 6 before the final reporting update, the classifier runs once to save each candidate's test probabilities for the ROC and precision–recall curves.
+
+Open `reports/final_evaluation_report.md` for the measured tables, limitations, next experiments, and a walkthrough you can use in a technical discussion. Three figures to start with:
+
+- `reports/figures/delay_classifier_confusion_matrices.png`: count late orders caught and missed.
+- `reports/figures/dc_forecast_over_time.png`: compare the rule, ML, and posted cases for one DC/category.
+- `reports/figures/dc_zero_vs_nonzero.png`: see why wins on volume days can disappear overall.
+
+The charts use Matplotlib's headless Agg backend, so the commands save PNGs without opening windows. The generated report, figures, and models are local files, not included in Git. Notebook `03_model_experiments.ipynb` runs the same evaluation and displays the DC comparison.
+
+### Fresh clone to first prediction (Windows PowerShell)
+
+Run this from the repository root with Python 3.12 installed. Using the virtual environment's Python directly avoids needing PowerShell script activation.
+
+```powershell
+py -3.12 -m venv .venv
+$Python = ".\.venv\Scripts\python.exe"
+& $Python -m pip install -r requirements.txt
+& $Python -m src.data_generation.generate_data
+& $Python -m src.validation.validate_data
+& $Python -m src.forecasting.baseline
+& $Python -m src.preprocessing.feature_engineering
+& $Python -m src.validation.validate_data --features-dir
+& $Python -m src.models.delay_classification
+& $Python -m src.models.delay_regression
+& $Python -m src.models.quantity_prediction
+& $Python -m src.models.eta_prediction
+& $Python -m src.models.dc_inbound_forecast
+& $Python -m src.evaluation.run_all_evaluation
+& $Python -m src.models.predict --task delay_classifier --n 5
+& $Python -m src.models.predict --task dc_inbound_forecaster --n 5
+```
+
+Stop and fix any command that reports an error before continuing. On later runs, skip the training commands to reload the existing `.joblib` files. Regenerate the models and evaluation CSVs together if you change the data or features.
+
 ## Where things live
 
 | Folder | Role |
 | --- | --- |
 | `data/raw/` | Linked CSVs from the synthetic generator. |
 | `data/processed/` | Baseline, scoring and model input CSVs. |
-| `notebooks/` | Jupyter notebooks for exploration and feature engineering; the model notebook is still a placeholder. |
+| `notebooks/` | Jupyter notebooks for exploration, feature engineering, and final model evaluation. |
 | `src/data_generation/` | Produces fictional orders and shipments. |
 | `src/forecasting/` | Allocates visible cases, creates snapshots, checks capacity and scores the baseline. |
 | `src/preprocessing/` | Typed relational loading and chronological feature/target exports. |
@@ -286,7 +323,5 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 | 4. Build baseline and snapshots | Complete, approved | Estimate inbound volumes without counting the same cases twice. |
 | 5. Prepare model inputs | Complete, approved | Create PO and DC features from only what was known at each cutoff. |
 | 6. Train and compare PO models | Complete, approved | Predict delay, days late, received cases and transit time. |
-| 7. Train and compare DC models | Complete; ready for review | Forecast daily inbound cases by DC and category and compare to the baseline. |
-| 8. Evaluate and report | Not started | Measure errors on held-out data and explain the charts. |
-
-Review the DC model and rule comparison before approving Phase 8.
+| 7. Train and compare DC models | Complete, approved | Forecast daily inbound cases by DC and category and compare to the baseline. |
+| 8. Evaluate and report | Complete; ready for review | Measure errors on held-out data and explain the charts. |

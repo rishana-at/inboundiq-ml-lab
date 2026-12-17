@@ -217,8 +217,8 @@ Phase 3 writes the data-quality report under `reports/`. Phase 4 uses `src/forec
 | 4 | Build the rule-based baseline and forecast snapshots. | Complete; ready for review |
 | 5 | Prepare PO and DC model features and splits. | Complete; approved |
 | 6 | Train and compare the four PO-level tasks. | Complete; approved |
-| 7 | Train and compare the DC-level models against the baseline. | Complete; ready for review |
-| 8 | Evaluate all models and generate charts and reports. | Not started |
+| 7 | Train and compare the DC-level models against the baseline. | Complete; approved |
+| 8 | Evaluate all models and generate charts and reports. | Complete; ready for review |
 
 The Meta Model confirms that `revised_sta` is the **supplier-confirmed ship date**, not an arrival date. Three other approved design defaults:
 
