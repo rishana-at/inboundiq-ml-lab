@@ -31,7 +31,7 @@ def schema(grain, primary_key, columns):
     return Table(grain, tuple(primary_key.split()), tuple(fields))
 
 
-SCHEMAS = {
+SOURCE_SCHEMAS = {
     "appointment_asns": schema("One link between a booking and a reported shipment portion.", "appointment_id asn_id", """
 appointment_id|integer|Dock booking attached to this shipment.|dock_appointments.appointment_id
 asn_id|integer|Reported shipment portion booked into the slot.|asns.asn_id
@@ -99,7 +99,7 @@ appointment_date|date|Day the door is booked.|fiscal_calendar.calendar_date
 slot_time|time|Local slot start in 24-hour HH:MM form.
 appointment_status|text|Status at creation; use replacement links to determine supersession.
 replaces_appointment_id|integer?|Previous booking if this is a rebooking.|dock_appointments.appointment_id
-recommendation_id|integer?|Reserved for accepted AI recommendations; blank in Phase 2.|ai_recommendations.recommendation_id (Phase 4)
+recommendation_id|integer?|Originating accepted recommendation, if any.|ai_recommendations.recommendation_id
 available_at|timestamp|When the specific booking version became visible.
 """),
     "fiscal_calendar": schema("One local calendar date.", "calendar_date", """
@@ -232,11 +232,89 @@ history_available_at|timestamp|Earliest cutoff at which the master scores are av
 }
 
 
+FORECAST_SCHEMAS = {
+    "forecast_snapshots": schema("One stage-specific view of a target date and horizon at a cutoff.", "snapshot_id", """
+snapshot_id|integer|Snapshot identifier.
+forecast_created_at|timestamp|Exclusive cutoff in local time.
+forecast_horizon|integer|Calendar days from cutoff to target.
+forecast_date|date|Target receiving day.|fiscal_calendar.calendar_date
+stage|text|Planning, confirmation, shipment, or dock; each adds eligible inputs.
+"""),
+    "inbound_forecasts": schema("One DC × forecast date × category × snapshot, including zero estimates.", "forecast_id", """
+forecast_id|integer|Forecast identifier.
+snapshot_id|integer|Information cutoff and stage.|forecast_snapshots.snapshot_id
+dc_id|integer|Forecast DC.|distribution_centres.dc_id
+category_id|integer|Product category.|categories.category_id
+forecast_date|date|Target receiving day.|fiscal_calendar.calendar_date
+forecast_created_at|timestamp|Exclusive information cutoff.
+forecast_horizon|integer|Calendar days from cutoff to target.
+planned_cases|integer|Visible unconverted planned cases assigned to target.
+ordered_cases|integer|Remaining open, unconfirmed cases assigned to target.
+acknowledged_cases|integer|Confirmed cases not already received or reserved in a visible shipment.
+shipped_cases|integer|Visible shipped cases not yet received.
+planned_estimate_cases|number|Planned portion after applying arrival confidence.
+ordered_estimate_cases|number|Order portion after applying supplier confidence.
+acknowledged_estimate_cases|number|Confirmed portion after applying supplier confidence.
+shipped_estimate_cases|number|Shipment portion; counted at full weight.
+raw_forecast_cases|number|Sum of expected cases across the four non-overlapping portions.
+bias_adjustment_cases|number|Signed change from past raw forecast bias; zero without sufficient feedback.
+forecast_cases|number|Raw expected cases plus bias adjustment.
+confirmed_percentage|fraction|Acknowledged and shipped share of unadjusted expected cases.
+run_rate|number|Posted cases per day over the trailing 28 calendar days known at cutoff.
+latest_source_at|timestamp?|Latest contributing source timestamp including receipt run rate.
+feedback_available_at|timestamp?|Latest accuracy timestamp used for recalibration.
+"""),
+    "capacity_breaches": schema("One overloaded facility or chamber for a dock snapshot and target date.", "exception_id", """
+exception_id|integer|Breach identifier.
+dc_id|integer|Overloaded facility.|distribution_centres.dc_id
+exception_date|date|Affected receiving day.|fiscal_calendar.calendar_date
+snapshot_id|integer|Dock snapshot that detects the overload.|forecast_snapshots.snapshot_id
+capacity_id|integer|Capacity version visible at the cutoff.|dc_capacity.capacity_id
+chamber_id|integer?|Affected chamber, or blank for facility-wide breach.|dc_chambers.chamber_id
+forecast_cases|number|Sum of category forecasts in the affected scope.
+available_capacity|integer|Visible facility or chamber limit in cases.
+excess_cases|number|Forecast cases minus the visible limit, only when positive.
+capacity_available_at|timestamp|When the capacity version became visible.
+"""),
+    "breach_categories": schema("One positive category contribution to a facility or chamber breach.", "exception_id category_id", """
+exception_id|integer|Breach this category contributes to.|capacity_breaches.exception_id
+category_id|integer|Contributing product category.|categories.category_id
+forecast_cases|number|Forecast cases from this category in the affected scope.
+"""),
+    "ai_recommendations": schema("One rule-based suggestion for the largest contributing category of a breach.", "recommendation_id", """
+recommendation_id|integer|Suggestion identifier.
+exception_id|integer|Breach prompting the suggestion.|capacity_breaches.exception_id
+owner_planner_id|integer?|Planner for the largest contributing category, when assigned.|planners.planner_id
+action|text|Proposed action for human review.
+owner|text|Responsible role.
+impact|text|Cases to review; not a guaranteed reduction.
+status|text|Suggestion status; no booking is changed by generating a suggestion.
+"""),
+    "forecast_accuracy": schema("One scored forecast for a covered, closed target day.", "accuracy_id", """
+accuracy_id|integer|Score identifier.
+forecast_id|integer|Forecast being scored.|inbound_forecasts.forecast_id
+dc_id|integer|Matched receipt DC.|distribution_centres.dc_id
+category_id|integer|Matched receipt category.|categories.category_id
+forecast_date|date|Matched receipt business day.|fiscal_calendar.calendar_date
+forecast_cases|number|Adjusted forecast cases.
+actual_cases|integer|Total GRN cases on the matched covered day, zero if none posted.
+lag_days|integer|Calendar days from cutoff to target, either 1 or 7.
+mape|number?|Absolute percentage error as a ratio; undefined for zero actuals.
+wmape|number?|Single-row absolute error over actual; aggregate using the ratio of sums.
+mad|number|Single-row absolute deviation in cases.
+bias|number|Signed error in cases, forecast minus actual.
+evaluated_at|timestamp|Time both the target day and its posted GRN totals were available.
+"""),
+}
+SCHEMAS = SOURCE_SCHEMAS | FORECAST_SCHEMAS
+
+
 def render_dictionary():
     lines = [
         "# Linked inbound data dictionary",
         "",
-        "This dictionary describes the 27 Phase 2 CSVs in `data/raw/`. "
+        "This dictionary describes the 27 source CSVs in `data/raw/` and six derived "
+        "forecast CSVs in `data/processed/`. "
         "A primary key (PK) identifies a row; a foreign key (FK) points to a row in a different table, "
         "or a different row in the same table. Blank fields are allowed only where noted.",
         "",
@@ -244,9 +322,6 @@ def render_dictionary():
         "and may include HH:MM:SS (a date alone means midnight). Fractions range from 0 to 1 "
         "(for example, 0.9 means 90%). Dates describing plans, due dates, ETAs and slots may be "
         "in the future; actual receipt outcomes may not. Inventory is for reporting only.",
-        "",
-        "Forecast snapshots, inbound forecasts, capacity breaches, recommendations, "
-        "forecast accuracy and breach category links are pending Phase 4.",
     ]
     for name, definition in SCHEMAS.items():
         key = ", ".join(f"`{column}`" for column in definition.primary_key)

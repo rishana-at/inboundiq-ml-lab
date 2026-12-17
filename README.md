@@ -2,7 +2,7 @@
 
 InboundIQ ML Lab is a standalone learning project, not the production InboundIQ application. The original lab prepares fictional purchase orders (POs) for four prediction tasks: late or on time, days late, cases received, and transit duration. The revised goal adds a central forecast: **how many cases will arrive at each distribution centre (DC), on each day, for each product category, based on information known at the time of the forecast**.
 
-**Status: revised Phase 3 — data validation and dictionary are ready for review.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings. No inbound forecast, trained model or evaluation score exists yet.
+**Status: revised Phase 4 — the rule-based baseline and its accuracy are ready for review.** See the [revised data architecture](docs/revised_data_architecture.md) and [data dictionary](docs/data_dictionary.md) for the linked tables and field meanings. No models have been trained.
 
 ## What the revised lab will represent
 
@@ -74,7 +74,7 @@ If activation is blocked, use `.\.venv\Scripts\python.exe -m src.data_generation
 
 The synthetic fiscal calendar uses ISO weeks with 4-4-5 period grouping. An observed receipt date is kept separately from physical arrival and posting time. The generator adds no actual receipts on or after January 1, 2025, although planned arrivals, due dates and appointments can extend into the future. WMS stock is a receipt-only teaching snapshot for selected stocked SKUs; it does not simulate reservations or outbound movements and is not a forecast input.
 
-**Scope:** Forecast snapshots, inbound forecasts, capacity breaches, recommendations and forecast accuracy depend on later phases and are not generated here. The original flat generator was replaced; it no longer writes `synthetic_purchase_orders.csv`. The original cleaner, feature module and notebooks still expect that flat schema and will not read the linked tables. Keep any previously generated flat CSV only for historical reference; use the new CSVs to review Phase 2. The project does not yet train models.
+**Scope:** The generator writes source data only; Phase 4 writes six separate outputs. The original flat generator was replaced; it no longer writes `synthetic_purchase_orders.csv`. The original cleaner, feature module and notebooks still expect that flat schema and will not read the linked tables. Keep any previously generated flat CSV only for historical reference; use the new CSVs to review Phase 2.
 
 ## Revised Phase 3: Validate the linked data
 
@@ -91,16 +91,49 @@ python -m unittest discover -s tests
 - `src/validation/schema.py` describes each file's grain (what one row means), keys, types and allowed blanks. Run `python -m src.validation.schema` to regenerate [the data dictionary](docs/data_dictionary.md) after updating the schema.
 - `tests/test_validate_data.py` checks known-good data and deliberately broken inputs. The reports are local and ignored by Git. Intentional missing ASNs, multiple partial receipts and long transit delays are explained separately from failures.
 
-Phase 3 checks when source records became available. Testing whether the forecast itself uses only data known at each snapshot, as well as forecast totals, capacity breaches and forecast accuracy, is pending Phase 4.
+Phase 3 checks when source records became available. To check the actual forecasts, add `--forecast-dir` after running Phase 4.
+
+## Revised Phase 4: Forecast inbound cases without ML
+
+From the project root in PowerShell with the virtual environment activated:
+
+```powershell
+python -m src.data_generation.generate_data
+python -m src.forecasting.baseline
+python -m src.validation.validate_data --forecast-dir
+Import-Csv .\data\processed\inbound_forecasts.csv | Select-Object -First 5
+python -m unittest discover -s tests
+```
+
+A **snapshot** is a saved view of what the planner could see at a cutoff. An ASN uploaded after that cutoff cannot change the saved forecast. For each weekly target date (September 23, 2024 through January 27, 2025), the lab saves cutoffs at 6 p.m. local time **one and seven calendar days before** the target. At each cutoff it shows four views: **planning** (plans, open orders and history), **confirmation** (adds acknowledgements), **shipment** (adds ASNs and ETAs), and **dock** (adds bookings and capacity). Using the same cutoff for the four views lets you see what each extra source contributes.
+
+**Count cases once.** If a line has 1,000 ordered, 900 acknowledged and 700 shipped, there are 700 shipped, 200 acknowledged but unshipped, and 100 still unconfirmed—not 2,600. If the last 100 are weighted at 50% and the first two portions at 100%, the estimate is 950. If 300 shipped cases are already received, only 400 of those 700 are still inbound. If that order came from a 1,200-case plan, only the 200 not allocated to the PO are additional planned cases.
+
+The rule assigns each portion one date and a confidence weight. Dock slots override shipment ETAs when visible. For acknowledgements, the confirmed ship date gets a rough transit estimate (4 days for the simulated road countries, 21 elsewhere); unconfirmed orders use the original due date. Estimates up to seven days overdue roll forward to the next day, and unbooked estimates on holidays move to the next non-holiday. Recent receipt activity weights no-PO plans. Supplier on-time, fill and ASN coverage scores weight orders and acknowledgements; without history the respective defaults are 75%, 85% and 85%. WMS inventory is not an input.
+
+The CSV separates **raw forecast cases** from the **bias adjustment**. After four earlier scores for the same stage, horizon, DC and category, with positive total actual and raw cases, the lab scales the raw forecast by past actual cases divided by past raw estimates (limited to 0.75–1.25). Only accuracy available before the cutoff counts. Suggestions flag the highest-volume category for review when the dock-stage estimate exceeds known capacity; they never move a booking.
+
+The baseline writes these local CSVs to `data/processed/`:
+
+| File | What to look for |
+| --- | --- |
+| `forecast_snapshots.csv` | Which stage and cutoff a forecast used. |
+| `inbound_forecasts.csv` | One row per DC, date, category and snapshot, with separate case buckets, weights reflected in the estimates, and feedback. |
+| `capacity_breaches.csv` and `breach_categories.csv` | How many cases exceed a facility or chamber limit and which categories contribute. |
+| `ai_recommendations.csv` | Suggested actions based on explicit rules, not a trained AI model. |
+| `forecast_accuracy.csv` | Each covered forecast matched to posted GRNs for the same DC, category and date. Forecasts from January 1 onward have no known actuals and aren't scored. |
+
+The CLI reports **dock-stage** results separately at 1 and 7 days so the same outcome is not counted four times. **WMAPE** is total absolute error divided by total actual cases; **MAPE** averages percentage errors only where actual cases were nonzero; **MAD** is the average absolute miss in cases; **signed bias** is forecast minus actual (positive means overforecast). The validator rebuilds the visible ledger and reconciles capacity and scores against the source data.
 
 ## Where things live
 
 | Folder | Role |
 | --- | --- |
 | `data/raw/` | Linked CSVs from the synthetic generator. |
-| `data/processed/` | Cleaned data and prepared inputs for models. |
+| `data/processed/` | Baseline and scoring CSVs; later, prepared inputs for models. |
 | `notebooks/` | Jupyter notebooks for exploration and feature engineering; the model notebook is still a placeholder. |
 | `src/data_generation/` | Produces fictional orders and shipments. |
+| `src/forecasting/` | Allocates visible cases, creates snapshots, checks capacity and scores the baseline. |
 | `src/preprocessing/` | Legacy flat-format cleaner and feature code; update planned in Phase 5. |
 | `src/models/` | Keeps training code separate for each prediction problem. |
 | `src/evaluation/` | Measures and compares how well the predictions work. |
@@ -159,11 +192,11 @@ The Python files in the future-phase folders are placeholders. Empty output fold
 | --- | --- | --- |
 | 1. Inspect and propose | Approved | See how the connected entities address the gaps in the flat PO dataset. |
 | 2. Generate relational data | Complete, approved | Inspect linked CSV tables produced from a fixed seed. |
-| 3. Validate and document data | Complete; ready for review | Check dates, quantities and keys; read the data dictionary. |
-| 4. Build baseline and snapshots | Not started | Estimate inbound volumes without counting the same cases twice. |
+| 3. Validate and document data | Complete, approved | Check dates, quantities and keys; read the data dictionary. |
+| 4. Build baseline and snapshots | Complete; ready for review | Estimate inbound volumes without counting the same cases twice. |
 | 5. Prepare model inputs | Not started | Create PO and DC features from only what was known at each cutoff. |
 | 6. Train and compare PO models | Not started | Predict delay, days late, received cases and transit time. |
 | 7. Train and compare DC models | Not started | Forecast daily inbound cases by DC and category and compare to the baseline. |
 | 8. Evaluate and report | Not started | Measure errors on held-out data and explain the charts. |
 
-Review the Phase 3 validation results before approving Phase 4 forecasting.
+Review the Phase 4 forecasts and scores before approving Phase 5.

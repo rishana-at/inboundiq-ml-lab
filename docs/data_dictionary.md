@@ -1,10 +1,8 @@
 # Linked inbound data dictionary
 
-This dictionary describes the 27 Phase 2 CSVs in `data/raw/`. A primary key (PK) identifies a row; a foreign key (FK) points to a row in a different table, or a different row in the same table. Blank fields are allowed only where noted.
+This dictionary describes the 27 source CSVs in `data/raw/` and six derived forecast CSVs in `data/processed/`. A primary key (PK) identifies a row; a foreign key (FK) points to a row in a different table, or a different row in the same table. Blank fields are allowed only where noted.
 
 Types: dates use YYYY-MM-DD; timestamps are local to the simulated UK operations and may include HH:MM:SS (a date alone means midnight). Fractions range from 0 to 1 (for example, 0.9 means 90%). Dates describing plans, due dates, ETAs and slots may be in the future; actual receipt outcomes may not. Inventory is for reporting only.
-
-Forecast snapshots, inbound forecasts, capacity breaches, recommendations, forecast accuracy and breach category links are pending Phase 4.
 
 ## `appointment_asns.csv`
 
@@ -150,7 +148,7 @@ Forecast snapshots, inbound forecasts, capacity breaches, recommendations, forec
 | `slot_time` | time | No | — | Local slot start in 24-hour HH:MM form. |
 | `appointment_status` | text | No | — | Status at creation; use replacement links to determine supersession. |
 | `replaces_appointment_id` | integer | Yes | `dock_appointments.appointment_id` | Previous booking if this is a rebooking. |
-| `recommendation_id` | integer | Yes | `ai_recommendations.recommendation_id (Phase 4)` | Reserved for accepted AI recommendations; blank in Phase 2. |
+| `recommendation_id` | integer | Yes | `ai_recommendations.recommendation_id` | Originating accepted recommendation, if any. |
 | `available_at` | timestamp | No | — | When the specific booking version became visible. |
 
 ## `fiscal_calendar.csv`
@@ -391,3 +389,117 @@ Forecast snapshots, inbound forecasts, capacity breaches, recommendations, forec
 | `historical_asn_percentage` | fraction | Yes | — | Mean ASN coverage across eligible warm-up months. |
 | `supplier_reliability` | fraction | Yes | — | Warm-up on-time score used as the reliability indicator. |
 | `history_available_at` | timestamp | No | — | Earliest cutoff at which the master scores are available. |
+
+## `forecast_snapshots.csv`
+
+**Grain:** One stage-specific view of a target date and horizon at a cutoff.
+
+**Primary key:** `snapshot_id`
+
+| Column | Type | May be blank? | Foreign key | Meaning |
+| --- | --- | --- | --- | --- |
+| `snapshot_id` | integer | No | — | Snapshot identifier. |
+| `forecast_created_at` | timestamp | No | — | Exclusive cutoff in local time. |
+| `forecast_horizon` | integer | No | — | Calendar days from cutoff to target. |
+| `forecast_date` | date | No | `fiscal_calendar.calendar_date` | Target receiving day. |
+| `stage` | text | No | — | Planning, confirmation, shipment, or dock; each adds eligible inputs. |
+
+## `inbound_forecasts.csv`
+
+**Grain:** One DC × forecast date × category × snapshot, including zero estimates.
+
+**Primary key:** `forecast_id`
+
+| Column | Type | May be blank? | Foreign key | Meaning |
+| --- | --- | --- | --- | --- |
+| `forecast_id` | integer | No | — | Forecast identifier. |
+| `snapshot_id` | integer | No | `forecast_snapshots.snapshot_id` | Information cutoff and stage. |
+| `dc_id` | integer | No | `distribution_centres.dc_id` | Forecast DC. |
+| `category_id` | integer | No | `categories.category_id` | Product category. |
+| `forecast_date` | date | No | `fiscal_calendar.calendar_date` | Target receiving day. |
+| `forecast_created_at` | timestamp | No | — | Exclusive information cutoff. |
+| `forecast_horizon` | integer | No | — | Calendar days from cutoff to target. |
+| `planned_cases` | integer | No | — | Visible unconverted planned cases assigned to target. |
+| `ordered_cases` | integer | No | — | Remaining open, unconfirmed cases assigned to target. |
+| `acknowledged_cases` | integer | No | — | Confirmed cases not already received or reserved in a visible shipment. |
+| `shipped_cases` | integer | No | — | Visible shipped cases not yet received. |
+| `planned_estimate_cases` | number | No | — | Planned portion after applying arrival confidence. |
+| `ordered_estimate_cases` | number | No | — | Order portion after applying supplier confidence. |
+| `acknowledged_estimate_cases` | number | No | — | Confirmed portion after applying supplier confidence. |
+| `shipped_estimate_cases` | number | No | — | Shipment portion; counted at full weight. |
+| `raw_forecast_cases` | number | No | — | Sum of expected cases across the four non-overlapping portions. |
+| `bias_adjustment_cases` | number | No | — | Signed change from past raw forecast bias; zero without sufficient feedback. |
+| `forecast_cases` | number | No | — | Raw expected cases plus bias adjustment. |
+| `confirmed_percentage` | fraction | No | — | Acknowledged and shipped share of unadjusted expected cases. |
+| `run_rate` | number | No | — | Posted cases per day over the trailing 28 calendar days known at cutoff. |
+| `latest_source_at` | timestamp | Yes | — | Latest contributing source timestamp including receipt run rate. |
+| `feedback_available_at` | timestamp | Yes | — | Latest accuracy timestamp used for recalibration. |
+
+## `capacity_breaches.csv`
+
+**Grain:** One overloaded facility or chamber for a dock snapshot and target date.
+
+**Primary key:** `exception_id`
+
+| Column | Type | May be blank? | Foreign key | Meaning |
+| --- | --- | --- | --- | --- |
+| `exception_id` | integer | No | — | Breach identifier. |
+| `dc_id` | integer | No | `distribution_centres.dc_id` | Overloaded facility. |
+| `exception_date` | date | No | `fiscal_calendar.calendar_date` | Affected receiving day. |
+| `snapshot_id` | integer | No | `forecast_snapshots.snapshot_id` | Dock snapshot that detects the overload. |
+| `capacity_id` | integer | No | `dc_capacity.capacity_id` | Capacity version visible at the cutoff. |
+| `chamber_id` | integer | Yes | `dc_chambers.chamber_id` | Affected chamber, or blank for facility-wide breach. |
+| `forecast_cases` | number | No | — | Sum of category forecasts in the affected scope. |
+| `available_capacity` | integer | No | — | Visible facility or chamber limit in cases. |
+| `excess_cases` | number | No | — | Forecast cases minus the visible limit, only when positive. |
+| `capacity_available_at` | timestamp | No | — | When the capacity version became visible. |
+
+## `breach_categories.csv`
+
+**Grain:** One positive category contribution to a facility or chamber breach.
+
+**Primary key:** `exception_id`, `category_id`
+
+| Column | Type | May be blank? | Foreign key | Meaning |
+| --- | --- | --- | --- | --- |
+| `exception_id` | integer | No | `capacity_breaches.exception_id` | Breach this category contributes to. |
+| `category_id` | integer | No | `categories.category_id` | Contributing product category. |
+| `forecast_cases` | number | No | — | Forecast cases from this category in the affected scope. |
+
+## `ai_recommendations.csv`
+
+**Grain:** One rule-based suggestion for the largest contributing category of a breach.
+
+**Primary key:** `recommendation_id`
+
+| Column | Type | May be blank? | Foreign key | Meaning |
+| --- | --- | --- | --- | --- |
+| `recommendation_id` | integer | No | — | Suggestion identifier. |
+| `exception_id` | integer | No | `capacity_breaches.exception_id` | Breach prompting the suggestion. |
+| `owner_planner_id` | integer | Yes | `planners.planner_id` | Planner for the largest contributing category, when assigned. |
+| `action` | text | No | — | Proposed action for human review. |
+| `owner` | text | No | — | Responsible role. |
+| `impact` | text | No | — | Cases to review; not a guaranteed reduction. |
+| `status` | text | No | — | Suggestion status; no booking is changed by generating a suggestion. |
+
+## `forecast_accuracy.csv`
+
+**Grain:** One scored forecast for a covered, closed target day.
+
+**Primary key:** `accuracy_id`
+
+| Column | Type | May be blank? | Foreign key | Meaning |
+| --- | --- | --- | --- | --- |
+| `accuracy_id` | integer | No | — | Score identifier. |
+| `forecast_id` | integer | No | `inbound_forecasts.forecast_id` | Forecast being scored. |
+| `dc_id` | integer | No | `distribution_centres.dc_id` | Matched receipt DC. |
+| `category_id` | integer | No | `categories.category_id` | Matched receipt category. |
+| `forecast_date` | date | No | `fiscal_calendar.calendar_date` | Matched receipt business day. |
+| `forecast_cases` | number | No | — | Adjusted forecast cases. |
+| `actual_cases` | integer | No | — | Total GRN cases on the matched covered day, zero if none posted. |
+| `lag_days` | integer | No | — | Calendar days from cutoff to target, either 1 or 7. |
+| `mape` | number | Yes | — | Absolute percentage error as a ratio; undefined for zero actuals. |
+| `wmape` | number | Yes | — | Single-row absolute error over actual; aggregate using the ratio of sums. |
+| `mad` | number | No | — | Single-row absolute deviation in cases. |
+| `bias` | number | No | — | Signed error in cases, forecast minus actual. |
+| `evaluated_at` | timestamp | No | — | Time both the target day and its posted GRN totals were available. |

@@ -1,4 +1,4 @@
-"""Validate the Phase 2 CSVs and report issues without changing the data."""
+"""Validate the linked source and optional baseline CSVs without changing them."""
 
 import argparse
 from dataclasses import asdict, dataclass, field
@@ -8,16 +8,10 @@ import numpy as np
 import pandas as pd
 
 from src.data_generation.generate_data import DAY, HISTORY_END
-from src.utils.config import RAW_DATA_DIR, REPORTS_DIR
-from src.validation.schema import SCHEMAS
+from src.utils.config import PROCESSED_DATA_DIR, RAW_DATA_DIR, REPORTS_DIR
+from src.validation.schema import FORECAST_SCHEMAS, SCHEMAS, SOURCE_SCHEMAS
 
-PENDING = (
-    "Verify the forecast grain: one row per DC, date, category and snapshot.",
-    "Confirm that unconverted plans reach the forecast and case stages are not double-counted.",
-    "Reconcile capacity breaches to the forecast and available facility or chamber limit.",
-    "Match forecast accuracy to the same period's posted receipts at supported lags.",
-    "Replay snapshots to prove that future source changes do not reach earlier forecasts.",
-)
+PENDING = ("Run again with --forecast-dir after building the six forecast CSVs.",)
 
 
 @dataclass
@@ -32,6 +26,7 @@ class Check:
 class Report:
     checks: list[Check] = field(default_factory=list)
     observations: list[str] = field(default_factory=list)
+    forecast_requested: bool = False
 
     def record(self, name, violations, detail=""):
         violations = int(violations)
@@ -52,6 +47,9 @@ def parse_column(values, kind):
     if kind == "fraction":
         number = pd.to_numeric(values, errors="coerce")
         return number.where(number.between(0, 1))
+    if kind == "number":
+        number = pd.to_numeric(values, errors="coerce")
+        return number.where(np.isfinite(number))
     if kind == "date":
         valid = values.str.fullmatch(r"\d{4}-\d{2}-\d{2}").fillna(False)
         return pd.to_datetime(values.where(valid), format="%Y-%m-%d", errors="coerce")
@@ -65,9 +63,9 @@ def parse_column(values, kind):
     return values
 
 
-def load_tables(raw_dir, report):
+def load_tables(raw_dir, report, schemas=SOURCE_SCHEMAS):
     tables = {}
-    for name, definition in SCHEMAS.items():
+    for name, definition in schemas.items():
         try:
             frame = pd.read_csv(raw_dir / f"{name}.csv", dtype="string", keep_default_na=False)
         except (OSError, UnicodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as error:
@@ -78,7 +76,8 @@ def load_tables(raw_dir, report):
         extra = sorted(set(frame) - expected)
         report.record(f"{name}: expected columns", len(missing) + len(extra),
                       f"Missing: {missing}; unexpected: {extra}" if missing or extra else f"{len(expected)} columns")
-        report.record(f"{name}: has rows", int(frame.empty), f"{len(frame):,} rows")
+        if name not in ("capacity_breaches", "breach_categories", "ai_recommendations", "forecast_accuracy"):
+            report.record(f"{name}: has rows", int(frame.empty), f"{len(frame):,} rows")
         if missing or extra:
             continue
         problems = []
@@ -108,7 +107,7 @@ def check_references(tables, report):
             values = frame[item.name].dropna()
             result = f"{name}.{item.name}: foreign key"
             if target not in tables:
-                report.record(result, len(values), "Reserved Phase 4 link; must remain blank in this phase.")
+                report.record(result, len(values), "Linked table not loaded; only blank links can be checked without it.")
             else:
                 report.require(result, values.isin(tables[target][column]), item.reference)
 
@@ -305,7 +304,7 @@ def validate_facilities(t, lines, report):
                    fields_match(t["dc_category_chambers"], t["dc_chambers"], "chamber_id", ["dc_id"]))
 
 
-def compare_derived(name, actual, expected, keys, fields, report):
+def compare_derived(name, actual, expected, keys, fields, report, *, atol=1e-12):
     duplicate = actual.duplicated(keys, keep=False)
     actual = actual[~duplicate]
     joined = expected.merge(actual[keys + fields], on=keys, how="outer", suffixes=("", "_csv"), indicator=True)
@@ -315,7 +314,7 @@ def compare_derived(name, actual, expected, keys, fields, report):
         reference = joined[column]
         if pd.api.types.is_float_dtype(reference):
             close = np.isclose(reference.to_numpy(dtype=float, na_value=np.nan),
-                               observed.to_numpy(dtype=float, na_value=np.nan), atol=1e-12, rtol=0, equal_nan=True)
+                               observed.to_numpy(dtype=float, na_value=np.nan), atol=atol, rtol=0, equal_nan=True)
             matches &= close
         else:
             matches &= reference.eq(observed) | (reference.isna() & observed.isna())
@@ -379,13 +378,76 @@ def validate_receipt_history(t, receipts, report):
                    & balance.available_cases.eq(balance.on_hand_cases))
 
 
-def validate_data(raw_dir):
-    report = Report()
+def validate_forecasts(tables, outputs, receipts, report):
+    from src.forecasting.baseline import ESTIMATES, VOLUME, build_forecasts, schedule
+    from src.forecasting.operations import capacity_outputs
+
+    snapshots = outputs["forecast_snapshots"]
+    forecast = outputs["inbound_forecasts"]
+    accuracy = outputs["forecast_accuracy"]
+    grain = ["dc_id", "category_id", "forecast_date", "snapshot_id"]
+    expected_schedule = schedule(snapshots.forecast_date.min(), snapshots.forecast_date.max())
+    compare_derived("Forecast uses the fixed cutoff schedule and all four stages", snapshots, expected_schedule,
+                    ["snapshot_id"], ["forecast_created_at", "forecast_date", "forecast_horizon", "stage"], report)
+    expected_grid = snapshots.merge(tables["dc_category_chambers"][["dc_id", "category_id"]], how="cross")
+    compare_derived("Forecast grain: one row per DC, date, category and snapshot", forecast, expected_grid,
+                    grain, ["forecast_created_at", "forecast_horizon"], report)
+    cutoff = forecast.forecast_created_at
+    report.require("Forecast source and feedback timestamps are strictly before cutoff",
+                   (forecast.latest_source_at.isna() | forecast.latest_source_at.lt(cutoff))
+                   & (forecast.feedback_available_at.isna() | forecast.feedback_available_at.lt(cutoff)))
+    weighted = forecast[ESTIMATES].to_numpy(dtype=float)
+    unweighted = forecast[VOLUME].to_numpy(dtype=float)
+    valid_weights = (weighted >= 0) & (weighted <= unweighted)
+    report.record("Stage estimates do not add cases within any ledger bucket", (~valid_weights).sum())
+    report.record("Raw cases reconcile to portions and adjusted cases to feedback",
+                  (~np.isclose(forecast.raw_forecast_cases.astype(float), forecast[ESTIMATES].sum(axis=1).astype(float))
+                   | ~np.isclose(forecast.forecast_cases.astype(float),
+                                 (forecast.raw_forecast_cases + forecast.bias_adjustment_cases).astype(float))).sum())
+    if report.failures:
+        return
+
+    actual = receipts.groupby(["dc_id", "category_id", "receipt_date"]).agg(
+        actual_cases=("grn_qty", "sum"), last_posted_at=("posted_at", "max"),
+    ).rename_axis(["dc_id", "category_id", "forecast_date"])
+    expected = forecast.loc[forecast.forecast_date.lt(HISTORY_END)].join(
+        actual, on=["dc_id", "category_id", "forecast_date"],
+    ).rename(columns={"forecast_horizon": "lag_days"})
+    expected["actual_cases"] = expected.actual_cases.fillna(0)
+    day_closed = expected.forecast_date + DAY
+    expected["evaluated_at"] = expected.last_posted_at.clip(lower=day_closed).fillna(day_closed)
+    expected["bias"] = (expected.forecast_cases - expected.actual_cases).astype(float)
+    expected["mad"] = expected.bias.abs()
+    expected["mape"] = expected.mad.div(expected.actual_cases.replace(0, np.nan)).astype(float)
+    expected["wmape"] = expected.mape
+    compare_derived("Accuracy matches closed actual periods, lag, and receipt totals", accuracy, expected,
+                    ["forecast_id"], ["dc_id", "category_id", "forecast_date", "forecast_cases", "actual_cases",
+                                      "lag_days", "evaluated_at", "bias", "mad", "mape", "wmape"], report)
+    breaches, categories, recommendations = capacity_outputs(tables, snapshots, forecast)
+    compare_derived("Capacity breaches reconcile to cutoff-visible facility and chamber loads",
+                    outputs["capacity_breaches"], breaches, ["exception_id"], list(breaches.columns[1:]), report,
+                    atol=1e-9)
+    compare_derived("Breach categories match forecast contributions", outputs["breach_categories"], categories,
+                    ["exception_id", "category_id"], ["forecast_cases"], report)
+    compare_derived("Recommendations match rule and remain suggestions", outputs["ai_recommendations"], recommendations,
+                    ["recommendation_id"], list(recommendations.columns[1:]), report)
+
+    # Rebuild from the source event ledger, not from the exported component totals.
+    replay = build_forecasts(tables, snapshots.forecast_date.min(), snapshots.forecast_date.max())
+    fields = [*VOLUME, *ESTIMATES, "raw_forecast_cases", "bias_adjustment_cases", "confirmed_percentage",
+              "run_rate", "latest_source_at", "feedback_available_at"]
+    compare_derived("As-of ledger replay reconciles unconverted plans, disjoint PO cases and past bias",
+                    forecast, replay["inbound_forecasts"], grain, fields, report)
+
+
+def validate_data(raw_dir, forecast_dir=None):
+    report = Report(forecast_requested=forecast_dir is not None)
     tables = load_tables(raw_dir, report)
+    outputs = load_tables(forecast_dir, report, FORECAST_SCHEMAS) if report.forecast_requested else {}
     if report.failures:
         report.observations.append("Fix missing files, schema errors or primary keys before running linked checks.")
         return report
-    check_references(tables, report)
+    check_references(tables | outputs, report)
     if report.failures:
         report.observations.append("Linked business checks were blocked by broken foreign keys.")
         return report
@@ -402,6 +464,10 @@ def validate_data(raw_dir):
     validate_planning(tables, lines, report)
     validate_facilities(tables, lines, report)
     validate_receipt_history(tables, receipts, report)
+    if outputs and not report.failures:
+        validate_forecasts(tables, outputs, receipts, report)
+    elif outputs:
+        report.observations.append("Forecast reconciliation was blocked by source business-rule failures.")
     return report
 
 
@@ -409,7 +475,7 @@ def write_reports(report, report_dir):
     report_dir.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(asdict(check) for check in report.checks).to_csv(report_dir / "data_quality_checks.csv", index=False)
     lines = [
-        "# Phase 3 data quality report",
+        "# InboundIQ data quality report",
         "",
         f"**{len(report.checks) - report.failures} passed, {report.failures} failed**",
         "",
@@ -425,7 +491,8 @@ def write_reports(report, report_dir):
         detail = check.detail.replace("|", "\\|").replace("\n", " ")
         lines.append(f"| {check.name} | {check.status} | {check.violations:,} | {detail} |")
     lines.extend(["", "## Source observations", "", *[f"- {item}" for item in report.observations]])
-    lines.extend(["", "## Pending Phase 4", "", *[f"- {item}" for item in PENDING]])
+    if not report.forecast_requested:
+        lines.extend(["", "## Pending Phase 4", "", *[f"- {item}" for item in PENDING]])
     (report_dir / "data_quality_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -433,8 +500,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw-dir", type=Path, default=RAW_DATA_DIR)
     parser.add_argument("--report-dir", type=Path, default=REPORTS_DIR)
+    parser.add_argument("--forecast-dir", type=Path, nargs="?", const=PROCESSED_DATA_DIR,
+                        help="Also validate forecast outputs (default directory: data/processed).")
     args = parser.parse_args()
-    report = validate_data(args.raw_dir)
+    report = validate_data(args.raw_dir, args.forecast_dir)
     write_reports(report, args.report_dir)
     print(f"Data quality: {len(report.checks) - report.failures} passed, {report.failures} failed.")
     for check in report.checks:
