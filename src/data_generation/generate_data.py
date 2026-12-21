@@ -15,6 +15,75 @@ CATEGORIES = (
     "Produce", "Beverages", "Seasonal", "Pet Care", "Toys", "Household",
 )
 
+# Four fictional supplier names per country, in the same order as supplier_profiles().
+SUPPLIER_NAMES = (
+    "Albion Foods Ltd", "Thames Grocery Ltd", "Cotswold Pantry Ltd", "Hadrian Supply Ltd",
+    "Loire Gourmet SAS", "Provence Harvest SAS", "Normandie Foods SAS", "Rhone Alpes Supply SAS",
+    "Rheinland Waren GmbH", "Bavaria Foodworks GmbH", "Nordsee Supply GmbH", "Schwarzwald Produkte GmbH",
+    "BlueRidge Foods Inc", "Heartland Grocery Inc", "Pacific Rim Foods Inc", "Lone Star Supply Inc",
+    "Ganges Trading Pvt Ltd", "Deccan Agro Pvt Ltd", "Mumbai Merchants Pvt Ltd", "Himalaya Foods Pvt Ltd",
+    "Pearl Delta Exports Co Ltd", "Yangtze Foods Co Ltd", "Silk Road Supply Co Ltd", "Great Wall Provisions Co Ltd",
+)
+
+PLANNER_NAMES = (
+    "Amelia Hart", "Ravi Menon", "Sofia Marek", "Tom Okafor",
+    "Lucy Chen", "Omar Haddad", "Grace Adeyemi", "Jack Doyle",
+)
+
+# Road x4, Air x4, Ocean x4 — same order as the carrier_type loop below.
+CARRIER_NAMES = (
+    "M6 Express Logistics", "Greenway Haulage", "Swiftline Freight", "Northstar Trucking",
+    "Skylift Air Cargo", "JetStream Freight", "AeroBridge Logistics", "CloudNine Cargo",
+    "BlueAnchor Shipping", "Meridian Seaways", "HarbourLine Freight", "TidalWave Shipping",
+)
+
+# Fifteen product names x two pack sizes give thirty SKU names per category.
+SKU_PRODUCTS = {
+    "Grocery": ("Penne Pasta", "Basmati Rice", "Olive Oil", "Chopped Tomatoes", "Baked Beans",
+                "Cornflakes", "Instant Coffee", "Green Tea Bags", "Peanut Butter", "Tomato Ketchup",
+                "Plain Flour", "Granulated Sugar", "Table Salt", "Apple Juice", "Coconut Milk"),
+    "Apparel": ("Cotton T-Shirt", "Denim Jeans", "Hooded Sweatshirt", "Polo Shirt", "Running Shorts",
+                "Winter Jacket", "Wool Scarf", "Sports Socks 3pk", "Chino Trousers", "Rain Coat",
+                "Fleece Jumper", "Swim Shorts", "Baseball Cap", "Yoga Leggings", "Canvas Trainers"),
+    "Homeware": ("Duvet Set", "Bath Towel", "Ceramic Mug 4pk", "Storage Box", "Table Lamp",
+                 "Bath Mat", "Kitchen Knife", "Chopping Board", "Laundry Basket", "Picture Frame",
+                 "Door Mat", "Cushion Cover", "Clothes Airer", "Waste Bin", "Curtain Pair"),
+    "Electronics": ("Bluetooth Speaker", "USB-C Cable", "Wireless Mouse", "Power Bank", "Earbuds",
+                    "HDMI Cable", "Smart Bulb", "Webcam", "Keyboard", "Phone Case",
+                    "Tablet Stand", "Extension Lead", "AA Batteries 8pk", "Memory Card", "Travel Adapter"),
+    "Health & Beauty": ("Shampoo", "Conditioner", "Body Wash", "Hand Cream", "Face Moisturiser",
+                        "Sunscreen SPF50", "Toothpaste", "Dental Floss", "Deodorant", "Razor Blades",
+                        "Vitamin C Tablets", "Multivitamins", "Lip Balm", "Hair Serum", "Cotton Pads"),
+    "Frozen": ("Garden Peas", "Margherita Pizza", "Fish Fingers", "Vanilla Ice Cream", "Mixed Berries",
+               "Chicken Nuggets", "Garlic Bread", "Sweetcorn", "Beef Burgers", "Oven Chips",
+               "Vegetable Stir Fry", "Spring Rolls", "Frozen Yoghurt", "Hash Browns", "Berry Smoothie Mix"),
+    "Produce": ("Bananas", "Gala Apples", "Cherry Tomatoes", "Carrots", "Broccoli",
+                "Baby Spinach", "Red Onions", "Avocados", "Lemons", "Red Peppers",
+                "Cucumber", "Sweet Potatoes", "White Mushrooms", "Spring Onions", "Ginger Root"),
+    "Beverages": ("Cola", "Orange Juice", "Sparkling Water", "Energy Drink", "Apple Juice",
+                  "Iced Tea", "Lemonade", "Tonic Water", "Cold Brew Coffee", "Ginger Beer",
+                  "Sports Drink", "Coconut Water", "Oat Milk", "Cranberry Juice", "Mineral Water"),
+    "Seasonal": ("Christmas Baubles", "Advent Calendar", "Easter Eggs", "Pumpkin Lantern", "Valentine Cards",
+                 "Fireworks Selection", "Beach Bucket Set", "Picnic Blanket", "BBQ Skewers", "Gift Wrap Roll",
+                 "Halloween Sweets", "Sun Hat", "Festive Wreath", "Party Poppers", "Seed Starter Kit"),
+    "Pet Care": ("Dog Biscuits", "Cat Kibble", "Cat Litter", "Bird Seed Mix", "Dog Chew Sticks",
+                 "Aquarium Flakes", "Rabbit Pellets", "Pet Shampoo", "Puppy Training Pads", "Cat Treats",
+                 "Dog Tennis Balls", "Hamster Bedding", "Flea Collar", "Pet Wipes", "Turtle Pellets"),
+    "Toys": ("Building Blocks", "Plush Bear", "Remote Control Car", "Jigsaw Puzzle", "Board Game",
+             "Colouring Set", "Action Figure", "Toy Train Set", "Skipping Rope", "Water Pistol",
+             "Science Kit", "Doll House Set", "Foam Football", "Play Dough 4pk", "Card Game"),
+    "Household": ("Washing-Up Liquid", "Laundry Detergent", "Disinfectant Spray", "Bin Liners", "Kitchen Roll",
+                  "Sponge Scourers", "Glass Cleaner", "Toilet Paper 9pk", "Air Freshener", "Bleach",
+                  "Dishwasher Tablets", "Floor Cleaner", "Fabric Softener", "Microfibre Cloths", "Rubber Gloves"),
+}
+SKU_SIZES = {
+    "Grocery": ("500 g", "1 kg"), "Apparel": ("One Size", "Multipack"), "Homeware": ("Standard", "Large"),
+    "Electronics": ("Single", "Twin Pack"), "Health & Beauty": ("250 ml", "500 ml"),
+    "Frozen": ("450 g", "900 g"), "Produce": ("500 g", "1 kg"), "Beverages": ("330 ml", "1 L"),
+    "Seasonal": ("Single", "Set"), "Pet Care": ("1 kg", "3 kg"), "Toys": ("Single", "Deluxe"),
+    "Household": ("500 ml", "1 L"),
+}
+
 
 def table(columns, rows):
     return pd.DataFrame.from_records(rows, columns=columns.split())
@@ -39,25 +108,29 @@ def reference_tables():
 
     categories = table("category_id category_name", enumerate(CATEGORIES, 1))
     dcs = table("dc_id dc_name location", [
-        (1, "South DC", "Southampton"), (2, "Central DC", "Coventry"),
-        (3, "North DC", "Leeds"), (4, "West DC", "Bristol"), (5, "East DC", "Norwich"),
+        (1, "Southampton DC", "Southampton"), (2, "Coventry DC", "Coventry"),
+        (3, "Leeds DC", "Leeds"), (4, "Bristol DC", "Bristol"), (5, "Norwich DC", "Norwich"),
     ])
     return {
         "fiscal_calendar": fiscal,
         "categories": categories,
         "skus": table("sku_id category_id sku_name", (
-            (100 * category + variant, category, f"{name} item {variant:02}")
+            (100 * category + variant, category, f"{product} {size}")
             for category, name in categories.itertuples(index=False, name=None)
-            for variant in range(1, 31)
+            for variant, (product, size) in enumerate(
+                ((p, s) for p in SKU_PRODUCTS[name] for s in SKU_SIZES[name]), 1
+            )
         )),
-        "planners": table("planner_id planner_name", ((i, f"Planner {i:02}") for i in range(1, 9))),
+        "planners": table("planner_id planner_name", enumerate(PLANNER_NAMES, 1)),
         "planner_categories": table("planner_id category_id", (
             (1 + (category - 1) % 8, category) for category in categories.category_id
         )),
         "distribution_centres": dcs,
         "carriers": table("carrier_id carrier_name carrier_type", (
-            (i, f"Carrier {i:02}", mode)
-            for i, mode in enumerate(("Road",) * 4 + ("Air",) * 4 + ("Ocean",) * 4, 1)
+            (i, carrier_name, mode)
+            for i, (carrier_name, mode) in enumerate(
+                zip(CARRIER_NAMES, ("Road",) * 4 + ("Air",) * 4 + ("Ocean",) * 4), 1
+            )
         )),
         "dc_doors": table("door_id dc_id door_type", (
             (dc * 10 + i, dc, "Chilled" if i <= 2 else "General")
@@ -301,7 +374,8 @@ def build_receipt_history(tables, profiles):
     tables["supplier_performance"] = performance.drop(columns=["received_cases", "ordered_cases"])
 
     suppliers = table("supplier_id supplier_name supplier_country", (
-        (i, f"Supplier {i:02}", profile[0]) for i, profile in enumerate(profiles, 1)
+        (i, supplier_name, profile[0])
+        for i, (supplier_name, profile) in enumerate(zip(SUPPLIER_NAMES, profiles), 1)
     ))
     # Master history is a dated warm-up scorecard, not an end-of-dataset value.
     warmup = performance.loc[performance.available_at.le("2023-01-01")].groupby("supplier_id").agg(
