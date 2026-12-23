@@ -2,7 +2,7 @@
 
 This dictionary describes the 27 source CSVs in `data/raw/` and six derived forecast CSVs in `data/processed/`. A primary key (PK) identifies a row; a foreign key (FK) points to a row in a different table, or a different row in the same table. Blank fields are allowed only where noted.
 
-Types: dates use YYYY-MM-DD; timestamps are local to the simulated UK operations and may include HH:MM:SS (a date alone means midnight). Fractions range from 0 to 1 (for example, 0.9 means 90%). Dates describing plans, due dates, ETAs and slots may be in the future; actual receipt outcomes may not. Inventory is for reporting only.
+Types: dates use YYYY-MM-DD; timestamps are local to the simulated US operations and may include HH:MM:SS (a date alone means midnight). Fractions range from 0 to 1 (for example, 0.9 means 90%). Dates describing plans, due dates, ETAs and slots may be in the future; actual receipt outcomes may not. Inventory is for reporting only.
 
 ## `appointment_asns.csv`
 
@@ -130,7 +130,8 @@ Types: dates use YYYY-MM-DD; timestamps are local to the simulated UK operations
 | --- | --- | --- | --- | --- |
 | `dc_id` | integer | No | — | Facility identifier. |
 | `dc_name` | text | No | — | Fictional distribution centre name. |
-| `location` | text | No | — | UK city where the DC is based. |
+| `location` | text | No | — | US city and state where the DC is based. |
+| `time_zone` | text | No | — | IANA time zone of the DC; business timestamps are local to it. |
 
 ## `dock_appointments.csv`
 

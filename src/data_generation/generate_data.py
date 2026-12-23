@@ -1,15 +1,25 @@
 """Generate linked synthetic inbound-planning CSVs without training a model."""
 
+import json
+
 import numpy as np
 import pandas as pd
 
-from src.utils.config import N_PURCHASE_ORDERS, RANDOM_SEED, RAW_DATA_DIR
+from src.utils.config import (
+    ACTIVITY_START, HISTORY_END, HISTORY_START, N_PURCHASE_ORDERS, N_REPLENISHMENT_PLANS,
+    PLAN_END, RANDOM_SEED, RAW_DATA_DIR, SEASONALITY_CONFIG,
+)
 
 DAY = pd.Timedelta(days=1)
-HISTORY_END = pd.Timestamp("2025-01-01")
-PLAN_END = pd.Timestamp("2025-04-30")
+HISTORY_START = pd.Timestamp(HISTORY_START)
+HISTORY_END = pd.Timestamp(HISTORY_END)
+ACTIVITY_START = pd.Timestamp(ACTIVITY_START)
+PLAN_END = pd.Timestamp(PLAN_END)
+LY_START = HISTORY_START + pd.DateOffset(years=1)
 STOCK_START = HISTORY_END - 100 * DAY
-COUNTRIES = ("United Kingdom", "France", "Germany", "United States", "India", "China")
+# North-American suppliers ship domestically by road; overseas suppliers fly or sail.
+COUNTRIES = ("United States", "Canada", "Mexico", "China", "India", "Vietnam")
+NA_COUNTRIES = COUNTRIES[:3]
 CATEGORIES = (
     "Grocery", "Apparel", "Homeware", "Electronics", "Health & Beauty", "Frozen",
     "Produce", "Beverages", "Seasonal", "Pet Care", "Toys", "Household",
@@ -17,12 +27,12 @@ CATEGORIES = (
 
 # Four fictional supplier names per country, in the same order as supplier_profiles().
 SUPPLIER_NAMES = (
-    "Albion Foods Ltd", "Thames Grocery Ltd", "Cotswold Pantry Ltd", "Hadrian Supply Ltd",
-    "Loire Gourmet SAS", "Provence Harvest SAS", "Normandie Foods SAS", "Rhone Alpes Supply SAS",
-    "Rheinland Waren GmbH", "Bavaria Foodworks GmbH", "Nordsee Supply GmbH", "Schwarzwald Produkte GmbH",
-    "BlueRidge Foods Inc", "Heartland Grocery Inc", "Pacific Rim Foods Inc", "Lone Star Supply Inc",
-    "Ganges Trading Pvt Ltd", "Deccan Agro Pvt Ltd", "Mumbai Merchants Pvt Ltd", "Himalaya Foods Pvt Ltd",
+    "Heartland Foods Corp", "BlueRidge Foods Inc", "Great Plains Provisions LLC", "Pacific Harvest Foods Inc",
+    "Maple North Foods Ltd", "Ontario Provisions Inc", "Prairie Harvest Foods Ltd", "Lakeside Supply Co Ltd",
+    "Azteca Foods SA de CV", "Baja Produce SA", "Monterrey Supply SA de CV", "Sonora Agro SA",
     "Pearl Delta Exports Co Ltd", "Yangtze Foods Co Ltd", "Silk Road Supply Co Ltd", "Great Wall Provisions Co Ltd",
+    "Ganges Trading Pvt Ltd", "Deccan Agro Pvt Ltd", "Mumbai Merchants Pvt Ltd", "Himalaya Foods Pvt Ltd",
+    "Mekong Delta Foods Co Ltd", "Saigon Supply Co", "Hanoi Provisions JSC", "Tonkin Trading Co",
 )
 
 PLANNER_NAMES = (
@@ -89,14 +99,28 @@ def table(columns, rows):
     return pd.DataFrame.from_records(rows, columns=columns.split())
 
 
+def us_holidays(years):
+    """Major US business holidays by calendar year (fixed + observed weekday rules)."""
+    days = {}
+    for year in years:
+        days[pd.Timestamp(year, 1, 1)] = "New Year's Day"
+        days[pd.Timestamp(year, 7, 4)] = "Independence Day"
+        days[pd.Timestamp(year, 11, 11)] = "Veterans Day"
+        days[pd.Timestamp(year, 12, 25)] = "Christmas Day"
+        may = pd.date_range(f"{year}-05-01", f"{year}-05-31")
+        days[may[may.dayofweek == 0][-1]] = "Memorial Day"           # last Monday of May
+        sep = pd.date_range(f"{year}-09-01", f"{year}-09-07")
+        days[sep[sep.dayofweek == 0][0]] = "Labor Day"               # first Monday of September
+        nov = pd.date_range(f"{year}-11-01", f"{year}-11-28")
+        days[nov[nov.dayofweek == 3][3]] = "Thanksgiving"            # fourth Thursday of November
+    return days
+
+
 def reference_tables():
-    dates = pd.date_range("2022-01-01", PLAN_END + 60 * DAY)
+    dates = pd.date_range(HISTORY_START, PLAN_END + 60 * DAY)
     iso = dates.isocalendar()
     # The lab uses ISO weeks as its synthetic fiscal calendar, not a retailer's fiscal rule.
-    holidays = {
-        "01-01": "New Year", "05-01": "Spring Holiday",
-        "12-25": "Christmas Day", "12-26": "Boxing Day",
-    }
+    holidays = {d.strftime("%m-%d"): name for d, name in us_holidays(dates.year.unique()).items()}
     fiscal = pd.DataFrame({
         "calendar_date": dates, "fiscal_year": iso.year.to_numpy(),
         "fiscal_week": iso.week.to_numpy(),
@@ -107,9 +131,14 @@ def reference_tables():
     fiscal["holiday_flag"] = fiscal["holiday_name"].notna()
 
     categories = table("category_id category_name", enumerate(CATEGORIES, 1))
-    dcs = table("dc_id dc_name location", [
-        (1, "Southampton DC", "Southampton"), (2, "Coventry DC", "Coventry"),
-        (3, "Leeds DC", "Leeds"), (4, "Bristol DC", "Bristol"), (5, "Norwich DC", "Norwich"),
+    # Five US DCs spanning the four continental time zones. Business timestamps are
+    # recorded in the local time of the DC that owns the record.
+    dcs = table("dc_id dc_name location time_zone", [
+        (1, "Atlanta DC", "Atlanta, GA", "America/New_York"),
+        (2, "Columbus DC", "Columbus, OH", "America/New_York"),
+        (3, "Dallas DC", "Dallas, TX", "America/Chicago"),
+        (4, "Denver DC", "Denver, CO", "America/Denver"),
+        (5, "Reno DC", "Reno, NV", "America/Los_Angeles"),
     ])
     return {
         "fiscal_calendar": fiscal,
@@ -159,15 +188,34 @@ def supplier_profiles():
     ]
 
 
-def build_plans(rng, tables):
-    dates = pd.date_range("2022-04-01", PLAN_END)
+SEASONALITY = json.loads(SEASONALITY_CONFIG.read_text(encoding="utf-8"))
+
+
+def seasonal_profile():
+    """Monthly multipliers per category id — a synthetic driver, not output data."""
+    return {i + 1: SEASONALITY["categories"][c]["monthly_multiplier"] for i, c in enumerate(CATEGORIES)}
+
+
+def year_variation(rng):
+    """One drift factor per category per calendar year so seasons differ year to year."""
+    lo, hi = (SEASONALITY["yearly_variation"][k] for k in ("min", "max"))
+    years = range(HISTORY_START.year, PLAN_END.year + 1)
+    return {(cat, year): rng.uniform(lo, hi) for cat in range(1, len(CATEGORIES) + 1) for year in years}
+
+
+def seasonal_factor(profile, drift, category, date):
+    return profile[category][date.month - 1] * drift[category, date.year]
+
+
+def build_plans(rng, tables, season, drift):
+    dates = pd.date_range(ACTIVITY_START, PLAN_END)
     dc_choices = (.32, .25, .19, .14, .10)
     plan_rows, arrival_rows = [], []
-    for plan_id in range(1, 2001):
+    for plan_id in range(1, N_REPLENISHMENT_PLANS + 1):
         due = pd.Timestamp(rng.choice(dates))
         dc = int(rng.choice(range(1, 6), p=dc_choices))
         category = int(rng.integers(1, 13))
-        peak = 1.6 if due.month in (10, 11, 12) and category in (1, 8, 9, 11) else 1.0
+        peak = seasonal_factor(season, drift, category, due)
         cases = round(rng.lognormal(6.8, .55) * peak)
         planning_date = due - 60 * DAY
         planner = 1 + (category - 1) % 8
@@ -188,14 +236,14 @@ def build_plans(rng, tables):
     tables.update(replenishment_plans=plans, planned_arrivals=arrivals, inbound_plans=baseline)
 
 
-def generate_orders(rng, tables, profiles, n_orders):
+def generate_orders(rng, tables, profiles, n_orders, season, drift):
     orders, lines, acknowledgements, allocations = [], [], [], []
     shipments, receipts, appointments, bookings = [], [], [], []
     plan_lots = list(tables["planned_arrivals"].itertuples(index=False))
     eligible = rng.permutation([i for i, lot in enumerate(plan_lots) if lot.planned_arrival_date < HISTORY_END + 30 * DAY])
     mabd_ids = tables["inbound_plans"].set_index(["dc_id", "category_id", "mabd"]).mabd_id.to_dict()
     holiday_dates = set(tables["fiscal_calendar"].loc[lambda frame: frame.holiday_flag, "calendar_date"])
-    history_dates = pd.date_range("2022-04-01", HISTORY_END - DAY)
+    history_dates = pd.date_range(ACTIVITY_START, HISTORY_END - DAY)
     last_slot = {}
 
     for po_id in range(1, n_orders + 1):
@@ -205,8 +253,10 @@ def generate_orders(rng, tables, profiles, n_orders):
         dc = lot.dc_id if lot else int(rng.choice(range(1, 6), p=(.32, .25, .19, .14, .10)))
         first_category = lot.category_id if lot else int(rng.integers(1, 13))
         planner = 1 + (first_category - 1) % 8
-        mode = "Road" if country in COUNTRIES[:3] else ("Air" if rng.random() < .16 else "Ocean")
-        route_days = {"Road": 3, "Air": 5, "Ocean": 22}[mode] + int(rng.integers(0, 4))
+        mode = "Road" if country in NA_COUNTRIES else ("Air" if rng.random() < .16 else "Ocean")
+        # US road ~3d; Canada/Mexico add a customs day; overseas ocean ~3 weeks (Vietnam longer).
+        route_days = {"Road": 3, "Air": 5, "Ocean": 21}[mode]
+        route_days += 1 if country in ("Canada", "Mexico") else (3 if country == "Vietnam" and mode == "Ocean" else 0) + int(rng.integers(0, 4))
         lead_days = route_days + int(rng.integers(5, 11))
         created = lot.planned_arrival_date - lead_days * DAY if lot else pd.Timestamp(rng.choice(history_dates))
         if created >= HISTORY_END:
@@ -220,7 +270,7 @@ def generate_orders(rng, tables, profiles, n_orders):
             sku = 100 * category + int(rng.integers(1, 17))
             due = created + lead_days * DAY
             linked = lot is not None and remaining_plan > 0 and (line_no == 0 or po_id % 3 == 0)
-            peak = 1.45 if due.month in (10, 11, 12) and category in (1, 8, 9, 11) else 1
+            peak = seasonal_factor(season, drift, category, due)
             ordered = max(12, round(rng.lognormal(5.9, .62) * peak))
             if linked:
                 share = rng.uniform(.55, 1)
@@ -330,7 +380,7 @@ def build_capacity(rng, tables):
     capacity, limits = [], []
     for dc in tables["distribution_centres"].dc_id:
         chambers = tables["dc_chambers"].loc[lambda frame: frame.dc_id.eq(dc)]
-        for date in pd.date_range("2023-01-01", PLAN_END):
+        for date in pd.date_range(HISTORY_START, PLAN_END):
             doors = 8 if date.dayofweek < 5 else 5
             doors -= int(rng.random() < .12)
             cases = round((3400 - (dc - 1) * 240) * doors / 8 * rng.uniform(.82, 1.18))
@@ -378,18 +428,18 @@ def build_receipt_history(tables, profiles):
         for i, (supplier_name, profile) in enumerate(zip(SUPPLIER_NAMES, profiles), 1)
     ))
     # Master history is a dated warm-up scorecard, not an end-of-dataset value.
-    warmup = performance.loc[performance.available_at.le("2023-01-01")].groupby("supplier_id").agg(
+    warmup = performance.loc[performance.available_at.le(LY_START)].groupby("supplier_id").agg(
         historical_on_time_percentage=("on_time_percentage", "mean"),
         historical_fill_rate=("fill_rate", "mean"),
         historical_asn_percentage=("asn_percentage", "mean"),
     )
     suppliers = suppliers.join(warmup, on="supplier_id")
     suppliers["supplier_reliability"] = suppliers.historical_on_time_percentage
-    suppliers["history_available_at"] = pd.Timestamp("2023-01-01")
+    suppliers["history_available_at"] = LY_START
     tables["suppliers"] = suppliers
 
     dimensions = tables["distribution_centres"].dc_id, tables["categories"].category_id
-    ly_days = pd.date_range("2023-01-01", HISTORY_END - DAY)
+    ly_days = pd.date_range(LY_START, HISTORY_END - DAY)
     history = pd.MultiIndex.from_product(
         (*dimensions, ly_days), names=["dc_id", "category_id", "prior_year_calendar_date"],
     ).to_frame(index=False)
@@ -425,8 +475,10 @@ def generate_inbound_tables(seed=RANDOM_SEED, n_orders=N_PURCHASE_ORDERS):
     rng = np.random.default_rng(seed)
     tables = reference_tables()
     profiles = supplier_profiles()
-    build_plans(rng, tables)
-    generate_orders(rng, tables, profiles, n_orders)
+    season = seasonal_profile()
+    drift = year_variation(rng)
+    build_plans(rng, tables, season, drift)
+    generate_orders(rng, tables, profiles, n_orders, season, drift)
     build_capacity(rng, tables)
     build_receipt_history(tables, profiles)
     return tables

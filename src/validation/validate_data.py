@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.data_generation.generate_data import DAY, HISTORY_END
+from src.data_generation.generate_data import DAY, HISTORY_END, LY_START
 from src.utils.config import PROCESSED_DATA_DIR, RAW_DATA_DIR, REPORTS_DIR
 from src.validation.schema import FORECAST_SCHEMAS, SCHEMAS, SOURCE_SCHEMAS
 
@@ -353,7 +353,7 @@ def validate_receipt_history(t, receipts, report):
 
     ly = t["ly_actuals"].rename(columns={"prior_year_calendar_date": "receipt_date"})
     ly_keys = ["dc_id", "category_id", "receipt_date"]
-    covered_days = pd.date_range("2023-01-01", HISTORY_END - DAY)
+    covered_days = pd.date_range(LY_START, HISTORY_END - DAY)
     expected_ly = pd.MultiIndex.from_product(
         (t["distribution_centres"].dc_id, t["categories"].category_id, covered_days), names=ly_keys,
     ).to_frame(index=False)

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from src.data_generation.generate_data import generate_inbound_tables
+from src.data_generation.generate_data import HISTORY_END, generate_inbound_tables
 from src.forecasting.baseline import build_forecasts, schedule
 from src.forecasting.ledger import appointment_details, build_ledger, open_buckets
 from src.validation.validate_data import validate_data
@@ -97,7 +97,7 @@ class ForecastTests(unittest.TestCase):
         outputs = build_forecasts(self.tables, start, pd.Timestamp("2025-01-06"))
         accuracy = outputs["forecast_accuracy"]
         self.assertEqual(set(accuracy.lag_days), {1, 7})
-        self.assertTrue(accuracy.forecast_date.lt("2025-01-01").all())
+        self.assertTrue(accuracy.forecast_date.lt(HISTORY_END).all())
         self.assertTrue(accuracy.loc[accuracy.actual_cases.eq(0), "mape"].isna().all())
         with TemporaryDirectory() as source, TemporaryDirectory() as derived:
             raw, forecasts = Path(source), Path(derived)

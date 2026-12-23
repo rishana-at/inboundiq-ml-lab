@@ -115,7 +115,7 @@ def build_ledger(tables, lines, receipts, cutoff, stage, holidays):
     confirmed_weight = (.5 + .5 * fill) * (.70 + .30 * on_time) * notice_weight
     ordered, confirmed = open_buckets(active.ordered_cases, active.acknowledged_quantity.fillna(0),
                                       active.in_transit.fillna(0), active.received.fillna(0))
-    route = np.where(active.supplier_country.isin(("United Kingdom", "France", "Germany")), 4, 21)
+    route = np.where(active.supplier_country.isin(("United States", "Canada", "Mexico")), 4, 21)
     scheduled = active.revised_sta + pd.to_timedelta(route, unit="D")
     source_times = ["po_creation_date", "posted_at", "asn_available_at", "ack_available_at", "performance_available_at"]
     portions.append(make_portions(active, "ordered", ordered, active.due_date, ordered_weight, source_times))

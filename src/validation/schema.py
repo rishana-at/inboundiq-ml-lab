@@ -88,7 +88,8 @@ door_type|text|General or chilled receiving door.
     "distribution_centres": schema("One distribution centre (DC).", "dc_id", """
 dc_id|integer|Facility identifier.
 dc_name|text|Fictional distribution centre name.
-location|text|UK city where the DC is based.
+location|text|US city and state where the DC is based.
+time_zone|text|IANA time zone of the DC; business timestamps are local to it.
 """),
     "dock_appointments": schema("One dock appointment version, including each rebooking.", "appointment_id", """
 appointment_id|integer|Booking version identifier.
@@ -318,7 +319,7 @@ def render_dictionary():
         "A primary key (PK) identifies a row; a foreign key (FK) points to a row in a different table, "
         "or a different row in the same table. Blank fields are allowed only where noted.",
         "",
-        "Types: dates use YYYY-MM-DD; timestamps are local to the simulated UK operations "
+        "Types: dates use YYYY-MM-DD; timestamps are local to the simulated US operations "
         "and may include HH:MM:SS (a date alone means midnight). Fractions range from 0 to 1 "
         "(for example, 0.9 means 90%). Dates describing plans, due dates, ETAs and slots may be "
         "in the future; actual receipt outcomes may not. Inventory is for reporting only.",
