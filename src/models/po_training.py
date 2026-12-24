@@ -8,6 +8,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from catboost import CatBoostClassifier, CatBoostRegressor
+from lightgbm import LGBMClassifier, LGBMRegressor
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor
 from sklearn.impute import SimpleImputer
@@ -41,11 +42,11 @@ class Run:
 
 
 RUNS = {
-    "delay_classifier": Run("delay_classification", ("LogisticRegression", "RandomForest", "CatBoost", "XGBoost")),
-    "delay_regressor": Run("delay_regression", ("RandomForest", "CatBoost", "XGBoost", "HistGradientBoosting")),
-    "quantity_regressor": Run("quantity_prediction", ("LinearRegression", "RandomForest", "CatBoost", "XGBoost")),
-    "eta_regressor": Run("eta_prediction", ("LinearRegression", "RandomForest", "HistGradientBoosting", "CatBoost", "XGBoost")),
-    "dc_inbound_forecaster": Run("dc_inbound", ("LinearRegression", "RandomForest", "HistGradientBoosting", "CatBoost", "XGBoost")),
+    "delay_classifier": Run("delay_classification", ("LogisticRegression", "RandomForest", "CatBoost", "XGBoost", "LightGBM")),
+    "delay_regressor": Run("delay_regression", ("RandomForest", "CatBoost", "XGBoost", "HistGradientBoosting", "LightGBM")),
+    "quantity_regressor": Run("quantity_prediction", ("LinearRegression", "RandomForest", "CatBoost", "XGBoost", "LightGBM")),
+    "eta_regressor": Run("eta_prediction", ("LinearRegression", "RandomForest", "HistGradientBoosting", "CatBoost", "XGBoost", "LightGBM")),
+    "dc_inbound_forecaster": Run("dc_inbound", ("LinearRegression", "RandomForest", "HistGradientBoosting", "CatBoost", "XGBoost", "LightGBM")),
 }
 
 
@@ -123,6 +124,10 @@ def pipeline(name, features, classification):
     elif name == "HistGradientBoosting":
         estimator = HistGradientBoostingRegressor(max_iter=80, max_leaf_nodes=15, early_stopping=False,
                                                    random_state=RANDOM_SEED)
+    elif name == "LightGBM":
+        model = LGBMClassifier if classification else LGBMRegressor
+        estimator = model(n_estimators=100, num_leaves=15, learning_rate=.08,
+                          n_jobs=THREADS, random_state=RANDOM_SEED, verbose=-1)
     else:
         raise ValueError(f"Unknown estimator: {name}")
     return Pipeline([("prepare", prepare), ("estimator", estimator)])
@@ -172,19 +177,23 @@ def fit_candidates(run, data):
             model.fit(data["train"][list(task.features)], data["train"][task.target])
             trained[name] = model
             validation[name] = predict_scores(model, data["validation"], task, run)
-            if name in ("RandomForest", "CatBoost", "XGBoost", "HistGradientBoosting"):
+            if name in ("RandomForest", "CatBoost", "XGBoost", "HistGradientBoosting", "LightGBM"):
                 importance.extend(importance_rows(model, data["validation"], task, run, name))
     return trained, validation, importance, select_model(validation, run.classification)
 
 
-def save_artifacts(artifact_name, models_dir, results_dir, model, winner, table, importance):
+def save_artifacts(artifact_name, models_dir, results_dir, trained, winner, table, importance):
     run = RUNS[artifact_name]
     task = TASKS[run.dataset]
     models_dir.mkdir(parents=True, exist_ok=True)
     results_dir.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"model": model, "algorithm": winner, "features": task.features,
-                 "classification": run.classification, "dataset": run.dataset},
-                models_dir / f"{artifact_name}.joblib", compress=3)
+    for name, model in trained.items():
+        # The validation winner keeps the canonical name; every candidate is also
+        # saved under "<artifact>__<Name>.joblib" so predict --model can load it.
+        suffix = artifact_name if name == winner else f"{artifact_name}__{name}"
+        joblib.dump({"model": model, "algorithm": name, "features": task.features,
+                     "classification": run.classification, "dataset": run.dataset},
+                    models_dir / f"{suffix}.joblib", compress=3)
     table.to_csv(results_dir / f"{artifact_name}_comparison.csv", index=False)
     pd.DataFrame(importance).sort_values(["model", "importance_mean"], ascending=[True, False]).to_csv(
         results_dir / f"{artifact_name}_feature_importance.csv", index=False,
@@ -211,7 +220,7 @@ def train_and_save(artifact_name, data_dir, models_dir, results_dir):
                 test[name] = predict_scores(model, held_out, task, run)
     metric = "f1" if run.classification else "mae"
     table = comparison_table(validation, test, winner, run.candidates[0], metric)
-    save_artifacts(artifact_name, models_dir, results_dir, trained[winner], winner, table, importance)
+    save_artifacts(artifact_name, models_dir, results_dir, trained, winner, table, importance)
     if curve_rows:
         pd.concat(curve_rows).to_csv(results_dir / f"{artifact_name}_test_scores.csv", index=False)
     print("Rows: " + ", ".join(f"{key}={len(value):,}" for key, value in data.items()))

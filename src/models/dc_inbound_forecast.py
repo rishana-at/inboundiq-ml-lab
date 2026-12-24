@@ -88,7 +88,7 @@ def train_dc(data_dir, models_dir, results_dir):
     test = {name: score_cases(held_out.actual_cases, values) for name, values in predictions.items()}
     table = comparison_table(validation, test, winner, RULE, "mae")
     details = breakdown(held_out, predictions)
-    save_artifacts(ARTIFACT, models_dir, results_dir, trained[winner], winner, table, importance)
+    save_artifacts(ARTIFACT, models_dir, results_dir, trained, winner, table, importance)
     details.to_csv(results_dir / f"{ARTIFACT}_breakdown.csv", index=False)
 
     print("Rows: " + ", ".join(f"{key}={len(value):,}" for key, value in data.items()))
